@@ -1,0 +1,10 @@
+include local_config.example.json requirements-dev.txt
+recursive-include tests *.py
+exclude *.md
+include README.md
+exclude local_config.json private_sender_aliases.json
+exclude private_config*.json
+prune emails
+prune private_regression
+global-exclude *.eml *.emlx *.msg *.mbox *.pst *.ost
+global-exclude *.pdf *.zip *.7z *.tar *.tar.gz *.tgz

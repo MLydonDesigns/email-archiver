@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "email-correspondence-archiver"
+version = "0.0.0"
+description = "Evidence-preserving local email correspondence archiver"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+dynamic = ["dependencies"]
+
+[tool.setuptools]
+packages = ["archiver"]
+py-modules = ["email_archiver"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff.lint]
+select = ["F821", "F822", "F823"]

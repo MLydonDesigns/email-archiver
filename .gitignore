@@ -1,0 +1,59 @@
+# Private correspondence, aliases and mail exports
+emails/
+local_config.json
+private_sender_aliases.json
+*.eml
+*.emlx
+*.msg
+*.mbox
+*.pst
+*.ost
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.tgz
+.env
+.env.*
+
+Engineering_Report.md
+
+# Archives and intermediate build data (at any depth)
+outputs/
+outputs-*/
+.v8-*/
+.email-archive-v8-*/
+*.pdf
+*.aux
+*.out
+*.log
+*.toc
+
+# Python environments, caches and test output
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+
+# Local editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Additional private migration/configuration files and secrets
+private_config*.json
+private_regression/
+*.pem
+*.key
+
+/ENGINEERING_REPORT.md
+/python_design_guide.md
