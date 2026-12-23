@@ -2,7 +2,7 @@
 
 A Python utility for creating complete, verifiable archives of email correspondence from exported `.eml` files, with chronological PDF reading copies that intelligently omit redundant historical correspondence.
 
-The initial public software release is `v0.0.0`. Archive schema version `8.0` and directory layout version `2` are independent of the software version. Future release notes will be published through GitHub Releases.
+The initial public software release is `v0.0.0`. Note to self: Archive schema version `8.0` and directory layout version `2` are independent of the software version. Future release notes will be published through GitHub Releases.
 
 ## Features
 
