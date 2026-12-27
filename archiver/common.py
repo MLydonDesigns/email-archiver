@@ -48,23 +48,12 @@ def sha_file(path: Path) -> str:
 
 
 def utc_now() -> str:
-    """Use a single UTC build timestamp across records, logs and the master filename."""
+    """Use a single UTC build timestamp across generated record and manifest metadata."""
     return datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
 
 
-def canonical(text: str) -> str:
-    """Normalize line endings for the plain-text renderer without editing source files."""
-    return text.replace('\r\n', '\n').replace('\r', '\n').rstrip('\n')
 
 
 def message_ids(value: str | None) -> list[str]:
     """Extract angle-bracket message IDs in their original header order."""
     return re.findall(r'<[^<>\s]+>', str(value or ''))
-
-
-def csv_safe_cell(value: object) -> object:
-    """Neutralize formula-like cells and leading spreadsheet control characters."""
-    if isinstance(value, str) and (value.lstrip().startswith(('=', '+', '-', '@'))
-                                   or value.startswith(('\t', '\r', '\n'))):
-        return "'" + value
-    return value

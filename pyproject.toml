@@ -4,13 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "email-correspondence-archiver"
-version = "0.0.0"
+version = "0.1.0rc1"
 description = "Evidence-preserving local email correspondence archiver"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
 dynamic = ["dependencies"]
+
+[project.scripts]
+email-archiver = "email_archiver:main"
 
 [tool.setuptools]
 packages = ["archiver", "archiver.typst_rendering"]
@@ -25,6 +28,7 @@ dependencies = {file = ["requirements.txt"]}
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = ["native: requires the actual pinned native compiler and packaged fonts"]
 
 [tool.ruff.lint]
 select = ["F821", "F822", "F823"]

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Translate verified retained and complete bodies to a narrow, data-only tree.
+"""Translate retained correspondence bodies to a narrow, data-only tree.
 
 The archive is authoritative. No interpretation here authorizes omission.
 """
@@ -20,6 +20,7 @@ from .image_layout import source_layout
 
 @dataclass
 class Projection:
+    """Data-only body tree, review warnings and independently checked source associations."""
     nodes: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     source_checks: dict = field(default_factory=dict)
@@ -27,31 +28,37 @@ class Projection:
 
 def literal(value):
     # Preserve Unicode; expose unsafe control characters instead of dropping them.
+    """Represent untrusted text as literal Unicode and expose unsupported control characters."""
     return ''.join(c if c in '\n\t' or (ord(c) >= 32 and not 127 <= ord(c) <= 159 and not 0xD800 <= ord(c) <= 0xDFFF and ord(c) != 0x200B) else f'[U+{ord(c):04X}]' for c in str(value).replace('\r\n', '\n').replace('\r', '\n'))
 
 
 def display_literal(value):
     # Source zero-width space is a legitimate break opportunity in body text.
     # Preserve it without displaying the diagnostic notation used in raw metadata.
+    """Preserve source body zero-width breaks while escaping other unsafe control characters."""
     return "\u200b".join(literal(part) for part in str(value).split("\u200b"))
 
 
 def node(kind, **values):
+    """Create one typed-by-kind JSON-compatible projection node."""
     return {'kind': kind, **values}
 
 
 def plain_nodes(text):
     # Exact original labels and quotation prefixes, including indentation.
+    """Represent decoded plain text without interpreting typesetting markup."""
     return [node('plain', value=display_literal(text.replace('\r\n', '\n').replace('\r', '\n')).expandtabs(4))] if text else []
 
 
 def digest(data):
+    """Fingerprint exact local resource bytes."""
     return sha256(data).hexdigest()
 
 
 class HtmlProjection:
     """Map supported HTML constructs into a fixed Typst vocabulary; warn otherwise."""
     def __init__(self, archive, assets, attachments=(), signature_keys=None, mode='render', *, settings=None):
+        """Bind local source assets and reviewed presentation settings for one document projection."""
         from archiver import html
         self.html = html
         self.archive, self.assets = archive, assets
@@ -65,10 +72,12 @@ class HtmlProjection:
         self.warnings = []
 
     def warn(self, reason):
+        """Collect each distinct presentation limitation once per projection."""
         if reason not in self.warnings:
             self.warnings.append(reason)
 
     def project(self, raw):
+        """Project supported source HTML and independently check text, link and list associations."""
         self.warnings = []
         soup = BeautifulSoup(raw, 'html.parser')
         self.styles = self.html.style_map(soup, historical_policy=self.historical_policy,
@@ -80,12 +89,14 @@ class HtmlProjection:
         return Projection(nodes, list(self.warnings), source_checks(raw,nodes))
 
     def children(self, tag, pre=False):
+        """Preserve source child order when flattening supported HTML into data nodes."""
         out = []
         for child in tag.children:
             out.extend(self.visit(child, pre))
         return out
 
     def visit(self, tag, pre=False):
+        """Translate one HTML construct or retain an explicit review notice for unsupported presentation."""
         if isinstance(tag, Comment):
             if re.search(r'\[if\b', str(tag), re.I):
                 self.warn('Conditional HTML preserved only in original representation')
@@ -204,9 +215,11 @@ class HtmlProjection:
         return result
 
     def list_nodes(self, tag):
+        """Preserve source numbering, nesting and irregular Outlook list continuations."""
         items = tag.find_all('li', recursive=False)
         rev = tag.has_attr('reversed')
         def integer(value, default):
+            """Read bounded source integer attributes without trusting malformed values."""
             try:
                 return int(value)
             except (TypeError, ValueError):
@@ -215,6 +228,7 @@ class HtmlProjection:
         current = integer(tag.get('start', len(items) if rev else 1), 1)
         result, output = [], []
         def flush():
+            """Emit pending list content in the original traversal order."""
             if result:
                 output.append(node('list', items=list(result), ordered=tag.name=='ol'))
                 result.clear()
@@ -248,6 +262,7 @@ class HtmlProjection:
         return output
 
     def table_nodes(self, tag):
+        """Build a bounded cell grid preserving source order, spans and header associations."""
         rows = [r for r in tag.find_all('tr') if r.find_parent('table') is tag]
         occupied = set()
         cells = []
@@ -280,6 +295,7 @@ class HtmlProjection:
         return captions + [node('table', columns=max(i for i,j in occupied)+1, cells=cells)]
 
     def image(self, tag):
+        """Resolve only preserved local MIME images; retain a literal reference for unsupported images."""
         src, alt = self.html.image_key(tag)
         # Exact CID or Content-Location match; never open arbitrary HTML paths.
         cid = unquote(src[4:]).strip('<>').casefold() if src.lower().startswith('cid:') else ''
@@ -322,6 +338,7 @@ class HtmlProjection:
 
 
 def fields_from_message(msg):
+    """Extract display metadata directly from the original parsed message headers."""
     from archiver.metadata import header_value
     fields = []
     for name in ('From','Sender','To','Cc','Bcc','Date','Reply-To','Message-ID','In-Reply-To','References'):
@@ -331,21 +348,13 @@ def fields_from_message(msg):
     return fields
 
 
-def part_fields(part):
-    fields = []
-    for key, label in [('filename','Filename'),('disposition','Disposition'),('content_id','Content-ID'),('charset','Charset'),('representation','Representation'),('saved_as','Saved Path'),('bytes','Bytes'),('sha256','SHA-256')]:
-        if part.get(key) is not None:
-            fields.append([label,literal(part[key])])
-    if part.get('embedded_records'):
-        fields.append(['Child Records',', '.join(part['embedded_records'])])
-    return fields
-
-
 def resource_fields(items):
+    """Build printable MIME resource identities without embedding or executing attachments."""
     return [[f"{a['record_id']} / {a['mime_path']}", literal(f"{a.get('filename') or '(unnamed)'} | {a['content_type']} | {a['bytes']} bytes")] for a in items]
 
 
-def payload_body(archive, folder, part):
+def payload_body(folder: Path, part: dict) -> tuple[str, str | None]:
+    """Decode a saved source body only after checking its exact payload fingerprint."""
     from archiver.mime import decoded_text_from_entry
     raw = (folder / part['saved_as']).read_bytes()
     if digest(raw) != part['sha256']:
@@ -353,53 +362,18 @@ def payload_body(archive, folder, part):
     return decoded_text_from_entry(part,raw)
 
 
-def complete_documents(archive, row, assets, settings=None):
-    from archiver.mime import raw_header_block
-    full = (archive / (row.get('full_tex_path') or row['full_record_path'])).parent.parent
-    documents = []
-    for rec in row['records']:
-        folder = full / rec['record_id']
-        source = archive / row['original_path'] if rec['record_representation']=='original EML bytes' else folder / 'embedded-reserialized.eml'
-        raw = source.read_bytes()
-        if digest(raw) != rec['record_representation_sha256']:
-            raise ValueError('Complete record digest mismatch')
-        msg = BytesParser(policy=policy.default).parsebytes(raw)
-        items = [a for a in row['attachments'] if a['record_id']==rec['record_id']]
-        converter = HtmlProjection(archive,assets,items,settings=settings)
-        # Only eligible transfer-decoded views: attachment branches are never
-        # promoted to enclosing message bodies. Render every alternative.
-        views = [p for p in rec['mime_parts'] if p.get('saved_as') and p['content_type'] in {'text/plain','text/html'} and not p['attachment_or_inline_resource'] and p['representation']=='transfer-decoded payload']
-        views.sort(key=lambda p:p['mime_path']!=rec['display_body_mime_path'])
-        bodies = []
-        source_warnings = list(rec['warnings'])
-        warnings = []
-        for p in views:
-            value, warning = payload_body(archive, folder,p)
-            projection = converter.project(value) if p['content_type']=='text/html' else Projection(plain_nodes(value))
-            bodies.append({'label':f"MIME part {p['mime_path']} | {p['content_type']}", 'nodes':projection.nodes, 'source_checks':projection.source_checks})
-            warnings.extend(projection.warnings)
-            if warning:
-                warnings.append(warning)
-        info = rec['source']
-        doc = {'type':'complete', 'id':rec['record_id'], 'subject':literal(msg.get('Subject','(subject not supplied)')), 'headers':fields_from_message(msg), 'bodies':bodies,
-               'resources':resource_fields(items), 'material_notices':list(dict.fromkeys(map(literal,rec['warnings']))), 'source_warnings':list(dict.fromkeys(map(literal,source_warnings))), 'render_warnings':[w for w in dict.fromkeys(map(literal,warnings)) if w not in set(map(literal,source_warnings))], 'warnings':list(dict.fromkeys(map(literal,[*source_warnings,*warnings]))),
-               'provenance':[['Sequence',info['sequence']],['Source File',literal(info['original_filename'])],['Archived Filename',literal(info['slugified_filename'])],['Source Bytes',str(info['bytes'])],['Source SHA-256',info['sha256']],['Record ID',rec['record_id']],['MIME Path',rec['mime_path_in_source']],['Representation',rec['record_representation']],['Record Bytes',str(rec['record_representation_bytes'])],['Record SHA-256',rec['record_representation_sha256']],['Generated UTC',rec['generated_utc']]],
-               'raw_headers':literal(raw_header_block(raw)), 'parts':[{'label':f"Part {p['mime_path']} | {p['content_type']}", 'fields':part_fields(p), 'headers':[[literal(k),literal(v)] for k,v in p['headers']], 'defects':list(map(literal,p['defects']))} for p in rec['mime_parts']]}
-        documents.append(doc)
-    return documents
-
-
-def reading_document(archive,row,assets,settings,mode=None):
+def reading_document(archive: Path, row: dict, assets: Path, settings: dict) -> dict:
+    """Project retained message views and original header/resource identities."""
     from archiver import html
     msg = BytesParser(policy=policy.default).parsebytes((archive / row['original_path']).read_bytes())
     main = row['records'][0]
-    mode = mode or settings.get('SIGNATURE_IMAGE_MODE','list')
+    mode = settings['SIGNATURE_IMAGE_MODE']
     # Reuse the existing recognition policy on original HTML. The recorded
     # review settings are passed explicitly, without mutating process configuration.
     part = next((p for p in main['mime_parts'] if p['mime_path']==main['display_body_mime_path'] and p['content_type']=='text/html'),None)
     original_html = None
     if part:
-        original_html,_ = payload_body(archive,(archive / (row.get('full_tex_path') or row['full_record_path'])).parent,part)
+        original_html,_ = payload_body(archive / row['_mime_dir'], part)
     signatures, mapping = html.signature_resources(
         {**row, 'html_body': original_html},
         reviewed_labels=set(settings.get('SIGNATURE_IMAGE_ALT_TEXTS', [])),
@@ -415,13 +389,13 @@ def reading_document(archive,row,assets,settings,mode=None):
         signature_warning = []
     items = [a for a in row['attachments'] if a['record_id']==main['record_id']]
     converter = HtmlProjection(archive,assets,items,mapping,mode,settings=settings)
-    plain = (archive / row['retained_plain_path']).read_text(encoding='utf8')
-    rich = (archive / row['retained_html_path']).read_text(encoding='utf8') if row.get('retained_html_path') else None
+    plain = (archive / row['_retained_plain_path']).read_text(encoding='utf8')
+    rich = (archive / row['_retained_html_path']).read_text(encoding='utf8') if row.get('_retained_html_path') else None
     body = converter.project(rich) if rich is not None else Projection(plain_nodes(plain))
     listed = [a for a in row['attachments'] if a not in signatures or mode=='list']
     bodies = [{'label':'Retained HTML' if rich is not None else 'Retained plain text','nodes':body.nodes, 'source_checks':body.source_checks}]
     # Conflicting authored alternatives are significant information. The
-    # production decision engine reports this uncertainty; the candidate also
+    # production decision engine reports this uncertainty; the projection also
     # displays the retained plain alternative in a distinctly labelled section.
     if rich is not None and any('Authored MIME alternatives differ' in w for w in row['warnings']):
         bodies.append({'label':'Retained plain alternative — differs from HTML','nodes':plain_nodes(plain)})
@@ -433,5 +407,5 @@ def reading_document(archive,row,assets,settings,mode=None):
             'bodies':bodies, 'resources':resource_fields(listed),
             'material_notices':list(dict.fromkeys(map(literal,main['warnings']))),
             'source_warnings':list(dict.fromkeys(map(literal,row['warnings']))), 'render_warnings':[w for w in dict.fromkeys(map(literal,[*body.warnings,*signature_warning])) if w not in set(map(literal,row['warnings']))], 'warnings':list(dict.fromkeys(map(literal,[*row['warnings'],*body.warnings,*signature_warning]))),
-            'provenance':[['Sequence',row['sequence']],['Source Filename',literal(row['filename'])],['Archived Filename',literal(row['name']+'.eml')],['Source SHA-256',row['sha256']],['Complete Record',main['record_id']]],
+            'provenance':[['Sequence',row['sequence']],['Source Filename',literal(row['filename'])],['Archived Filename',literal(row['name']+'.eml')],['Source SHA-256',row['sha256']]],
             'omissions': [{'segment_id':d['segment_id'],'matched_sequence':d.get('matched_sequence'),'category':d.get('category',d['action']),'reason':literal(d['reason'])} for d in applied], 'signature_mode':mode}

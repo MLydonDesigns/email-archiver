@@ -6,6 +6,7 @@ from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, Boolean
 
 
 def audit_tags(path):
+    """Inspect native tag roles, document metadata and page parent-tree associations."""
     reader=PdfReader(path, strict=True)
     root=reader.trailer['/Root']
     marked=root.get('/MarkInfo',{}).get('/Marked',False)
@@ -52,6 +53,7 @@ def audit_tags(path):
 
 
 def semantic_roles(documents, role_counts):
+    """Require structural PDF roles for projected lists and tables when present."""
     from .pdf_audit import walk
     nodes=[n for doc in documents for body in doc['bodies'] for n in walk(body['nodes'])]
     checks={}
@@ -72,7 +74,9 @@ def image_semantics(documents, tags):
     """
     import unicodedata
     from .image_layout import image_occurrences
-    def label(v):return unicodedata.normalize('NFC',v).replace('\u200b','').strip()
+    def label(v):
+        """Normalize source image descriptions for count-aware figure-tag matching."""
+        return unicodedata.normalize('NFC',v).replace('\u200b','').strip()
     occurrences=list(image_occurrences(documents))
     if not occurrences:return {}
     expected=Counter(label(n['source_alt']) for n,_ in occurrences if n.get('source_alt') and label(n['source_alt']))

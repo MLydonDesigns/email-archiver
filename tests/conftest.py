@@ -8,7 +8,6 @@ from archiver import config
 def synthetic_configuration(monkeypatch):
     monkeypatch.setattr(config, 'SHOW_PROGRESS', False)
     monkeypatch.setattr(config, 'SENDER_ALIASES', {})
-    monkeypatch.setattr(config, 'RENDERER', 'xelatex')
     monkeypatch.setattr(config, 'TYPST_FONT_DIR', None)
     monkeypatch.setattr(config, 'HISTORICAL_EQUIVALENCE_POLICY', 'legacy')
     monkeypatch.setattr(config, 'HISTORICAL_TIMEZONE', None)
@@ -20,3 +19,16 @@ def synthetic_configuration(monkeypatch):
                  'PRESERVE_SEGMENTS', 'MANUAL_OMIT_SEGMENTS'):
         monkeypatch.setattr(config, name, set())
     monkeypatch.setattr(config, 'MANUAL_OMIT_AUTHORIZATIONS', {})
+
+
+@pytest.fixture
+def mechanical_rendering(monkeypatch, request):
+    """Exercise real preservation and transactions without claiming PDF conformance."""
+    if request.node.get_closest_marker('native'):
+        return
+    from archiver.typst_rendering import pipeline, publication, native_master
+    from .mechanical import MechanicalCompiler, _simulated_master, _simulated_master_audit
+    monkeypatch.setattr(publication, 'TypstCompiler', lambda **kw: MechanicalCompiler(kw['font_dirs'][0]))
+    monkeypatch.setattr(pipeline, '_compile_master', _simulated_master)
+    monkeypatch.setattr(native_master, 'check_native_master', _simulated_master_audit)
+    monkeypatch.setattr(pipeline, '_tag_checks', lambda *a: None)

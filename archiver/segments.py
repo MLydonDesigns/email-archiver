@@ -44,6 +44,7 @@ class Document:
 
     @property
     def length(self) -> int:
+        """Return the number of plain characters or HTML leaves addressed by cut ranges."""
         return len(self.leaves) if self.soup is not None else len(self.raw)
 
     def project(self, spans: list[tuple[int, int]], *, exclude: bool = False) -> str:

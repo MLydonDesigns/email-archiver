@@ -38,12 +38,14 @@ def chain_subject(rows: list[dict]) -> str:
 
 
 def master_name(rows: list[dict], subject: str) -> str:
+    """Construct the portable dated master filename from source dates and a validated label."""
     if not re.fullmatch(r'[A-Za-z0-9-]{1,120}', subject):
         raise ValueError('Unsafe master subject label')
     return f'{latest_date(rows)}_{subject}_FullCorrespondence.pdf'
 
 
 def master_subject(rows: list[dict]) -> str:
+    """Apply an explicit collection title or derive the normalized subject from chain roots."""
     if config.MASTER_SUBJECT_OVERRIDE is None:
         return chain_subject(rows)
     msg = Message()

@@ -19,6 +19,7 @@ import zipfile
 
 @dataclass(frozen=True)
 class Release:
+    """Pinned upstream archive identity, required font variants and archive format."""
     name: str
     url: str
     sha256: str
@@ -27,6 +28,7 @@ class Release:
 
 
 def variants(families: tuple[str, ...], styles: tuple[str, ...]) -> tuple[str, ...]:
+    """Enumerate the exact required family and style filenames."""
     return tuple(family + style + '.ttf' for family in families for style in styles)
 
 
@@ -44,17 +46,20 @@ MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 
 
 def download(release: Release) -> bytes:
+    """Read a bounded upstream response; archive identity is checked before member extraction."""
     with urlopen(release.url, timeout=60) as response:
         return response.read(MAX_DOWNLOAD_BYTES + 1)
 
 
 def selected_files(release: Release, payload: bytes) -> dict[str, bytes]:
+    """Verify release bytes and extract only the named fonts and redistribution license."""
     if len(payload) > MAX_DOWNLOAD_BYTES or hashlib.sha256(payload).hexdigest() != release.sha256:
         raise ValueError(f'Upstream archive hash mismatch: {release.name}')
     required = set(release.fonts) | {'LICENSE'}
     files = {}
 
     def add(name: str, read) -> None:
+        """Read one required regular member and reject duplicate names."""
         leaf = PurePosixPath(name).name
         if leaf not in required:
             return
@@ -79,6 +84,7 @@ def selected_files(release: Release, payload: bytes) -> dict[str, bytes]:
 
 
 def prepare(destination: Path, *, fetch=download) -> None:
+    """Build a complete reviewed resource directory privately before promoting it into the checkout."""
     if destination.exists():
         raise FileExistsError(f'Resource directory already exists: {destination}. Review it before replacing.')
     destination.parent.mkdir(parents=True, exist_ok=True)

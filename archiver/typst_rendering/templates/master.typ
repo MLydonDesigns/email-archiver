@@ -7,5 +7,5 @@
 #archive-style("INDEX", footer-label: "Volume Index", index-body(data.ranges, linked: true))
 #for d in data.documents {
   pagebreak(weak: true)
-  archive-style(d.id, footer-label: "Reading Copy", record-body(d, master: true))
+  archive-style(d.id, footer-label: "Reading Copy", record-body(d))
 }

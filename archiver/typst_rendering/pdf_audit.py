@@ -15,6 +15,7 @@ from .bidi_audit import groups as baseline_groups, has_rtl, reconstruct_split_rt
 
 def compact(value):
     # Layout spaces and known ligatures only; punctuation, case and digits remain.
+    """Normalize extraction whitespace and known ligatures while preserving meaningful symbols and order."""
     value = unicodedata.normalize('NFC', value).replace('\u200b', '')  # discretionary wrap marker
     for a,b in {'ﬁ':'fi','ﬂ':'fl','ﬀ':'ff','ﬃ':'ffi','ﬄ':'ffl'}.items():
         value = value.replace(a,b)
@@ -22,6 +23,7 @@ def compact(value):
 
 
 def walk(nodes):
+    """Yield documentary nodes in source order, including list items and table cells."""
     for n in nodes:
         yield n
         if 'children' in n:
@@ -33,6 +35,7 @@ def walk(nodes):
 
 
 def expected_text(nodes):
+    """Emit visual text expected from the supported source projection."""
     for n in nodes:
         kind = n['kind']
         if kind in {'text','plain','pre'}:
@@ -55,6 +58,7 @@ def expected_text(nodes):
 
 
 def ordered_match(haystack, chunks):
+    """Check ordered chunks without logging private correspondence text."""
     position=0
     for i,chunk in enumerate(chunks):
         value=compact(chunk)
@@ -114,6 +118,7 @@ def rtl_trace_text(page, line):
 
 @dataclass
 class CellGroup:
+    """One physically connected group of filled table cells on a PDF page."""
     page: int
     bounds: pymupdf.Rect
     cells: list
@@ -138,6 +143,7 @@ def table_groups(pdf):
                 cells.append(rect)
         # Adjacent filled cells share a positive length of edge, not just corners.
         def adjacent(a, b):
+            """Test whether two filled cells share an edge rather than only a corner."""
             return ((min(a.y1,b.y1)-max(a.y0,b.y0) > 1 and
                      min(abs(a.x1-b.x0),abs(b.x1-a.x0)) < .3) or
                     (min(a.x1,b.x1)-max(a.x0,b.x0) > 1 and
@@ -157,14 +163,18 @@ def table_groups(pdf):
 
 
 def cell_grid(group):
+    """Reconstruct a table coordinate grid from measured cell edges."""
     def axis(coords):
+        """Cluster nearly coincident cell edges to tolerate PDF drawing precision."""
         edges=[]
         for value in sorted(coords):
             if not edges or value-edges[-1] > .3: edges.append(value)
         return edges
     xs=axis(v for r in group.cells for v in (r.x0,r.x1))
     ys=axis(v for r in group.cells for v in (r.y0,r.y1))
-    def idx(edges,value): return min(range(len(edges)),key=lambda i:abs(edges[i]-value))
+    def idx(edges,value):
+        """Map a measured coordinate to its nearest reconstructed grid edge."""
+        return min(range(len(edges)),key=lambda i:abs(edges[i]-value))
     cells={}
     for r in group.cells:
         x,y=idx(xs,r.x0),idx(ys,r.y0)
@@ -175,11 +185,13 @@ def cell_grid(group):
 
 
 def contained(inner, outer):
+    """Require a nested table to lie strictly inside the parent cell bounds."""
     return (outer.x0 + .3 <= inner.x0 and outer.y0 + .3 <= inner.y0
             and inner.x1 <= outer.x1 - .3 and inner.y1 <= outer.y1 - .3)
 
 
 def simple_header(table):
+    """Recognize a complete single-row header that can legally repeat on later pages."""
     first=[c for c in table['cells'] if c['y']==0]
     return bool(first and all(c.get('header',False) and c['h']==1 for c in first) and sum(c['w'] for c in first)==table['columns'])
 
@@ -238,6 +250,7 @@ def match_table_fragment(page, group, table, row_offset, *, nested_groups=(), de
 
 
 def match_table(page, group, table, nested_groups=()):
+    """Match a projected table to its extracted physical cell grid."""
     result=match_table_fragment(page,group,table,0,nested_groups=nested_groups)
     return result is not None and result[0]==max(c['y']+c['h'] for c in table['cells'])
 
@@ -264,6 +277,7 @@ def match_table_groups(pdf, groups, start, table, all_groups=None, *, require_re
     return None
 
 def expected_for_audit(nodes, tables):
+    """Emit ordered expected body chunks while accounting for independently verified tables."""
     for n in nodes:
         if n['kind']=='table':
             tables.append(n)
@@ -288,6 +302,7 @@ def document_text(pdf, regions=(), rtl=False, diagnostics=None):
         pending=[]
         traces=None
         def flush():
+            """Commit the pending extraction fragment before continuing with the next region."""
             nonlocal traces
             for group in baseline_groups(pending):
                 raw=''.join(s['text'] for line in group for s in line['spans'])
@@ -317,6 +332,7 @@ def document_text(pdf, regions=(), rtl=False, diagnostics=None):
 
 
 def layout_violations(pdf):
+    """Find glyphs extending beyond the trusted printable page bounds."""
     bounds=[]
     for i,p in enumerate(pdf,1):
         for block in p.get_text('dict')['blocks']:
@@ -353,6 +369,7 @@ def provenance_only_continuations(pdf, document):
     return pages
 
 def check_document(path, doc, assets_dir=None):
+    """Inspect actual record text, links, images, geometry and source-projection invariants."""
     with pymupdf.open(path) as pdf:
         expected=[doc['subject']]; tables=[]
         for k,v in doc['headers']:
@@ -478,90 +495,9 @@ def check_document(path, doc, assets_dir=None):
         return {'pages':len(pdf), 'checks':{**geometry,**({'image_pixel_identity':image_check} if image_check is not None else {}),'nonempty':bool(chars.strip()),'ordered_content':order,'table_cells':table_check,'link_destinations':links==actual_links,'no_unexpected_link_actions':not active_actions,'image_occurrences':expected_images==actual_images,'text_bounds':not bounds,'letter_page_size':all(abs(p.rect.width-612)<.1 and abs(p.rect.height-792)<.1 for p in pdf),'local_page_numbers':all(compact(f'Page {i} of {len(pdf)}') in compact(p.get_text()) for i,p in enumerate(pdf,1)), 'no_replacement_glyph': '\ufffd' not in chars},'image_counts':[expected_images,actual_images],'provenance_only_continuation_pages':provenance_only_continuations(pdf, doc),'out_of_bounds':bounds[:30], 'note':'PDF extraction is heuristic; unmatched tables or bidi runs require review. No equivalence from unordered tokens.'}
 
 
-def compare_reference(candidate, reference):
-    """Non-gating comparison: changed layout/page count is intentional."""
-    def stats(path):
-        with pymupdf.open(path) as pdf:
-            return {'pages':len(pdf),'text':compact(''.join(p.get_text() for p in pdf)),
-                    'links':{l['uri'] for p in pdf for l in p.get_links() if l.get('uri')},
-                    'images':sum(len(p.get_image_info()) for p in pdf),
-                    'bookmarks':len(pdf.get_toc())}
-    a,b=stats(reference),stats(candidate)
-    return {'reference_pages':a['pages'],'candidate_pages':b['pages'],
-            'normalized_text_equal':a['text']==b['text'],
-            'reference_text_length':len(a['text']),'candidate_text_length':len(b['text']),
-            'reference_links_missing':len(a['links']-b['links']),
-            'candidate_links_added':len(b['links']-a['links']),
-            'reference_images':a['images'],'candidate_images':b['images'],
-            'reference_bookmarks':a['bookmarks'],'candidate_bookmarks':b['bookmarks'],
-            'note':'Diagnostic only: layout, technical metadata and extraction order may differ.'}
 
-def check_master(path,index,docs,ranges):
-    with pymupdf.open(path) as master,pymupdf.open(index) as idx:
-        matches=True
-        offset=0
-        for source in [index,*docs]:
-            with pymupdf.open(source) as pdf:
-                for p in pdf:
-                    if offset>=len(master) or p.get_pixmap().samples!=master[offset].get_pixmap().samples:
-                        matches=False
-                    offset+=1
-        index_text='\n'.join(p.get_text() for p in idx)
-        destinations=[x[2] for x in master.get_toc()]
-        checks={'page_count':offset==len(master),'merged_pages':matches,'bookmarks':destinations==[1,*[r['start'] for r in ranges]],'index_bounds':not layout_violations(idx),'index_letter_size':all(abs(p.rect.width-612)<.1 and abs(p.rect.height-792)<.1 for p in idx),'index_rows':ordered_match(compact(index_text),[v for r in ranges for v in (r['sequence'],r['date'],r['sender'],r['subject'],str(r['start']) if r['start']==r['end'] else f"{r['start']}–{r['end']}")])}
-        return {'pages':len(master),'checks':checks,'ranges':ranges}
 
 
 def passed(report):
+    """Require every reported mandatory finding to pass."""
     return all(v['pass'] if isinstance(v,dict) else v for v in report['checks'].values())
-
-
-def synthetic_rich_checks(path):
-    """Known source landmarks, checked independently of the projection tree."""
-    with pymupdf.open(path) as pdf:
-        spans=[s for p in pdf for b in p.get_text('dict')['blocks'] for line in b.get('lines',[]) for s in line['spans']]
-        text=compact(''.join(p.get_text() for p in pdf))
-        checks={'literal_amounts_and_punctuation':compact('Approved bold; italic; underlined; obsolete; H2O; x2.') in text and compact('Red revision: $1.50 ≠ $150.') in text,
-                'red_revision':compact('Red revision: $1.50 ≠ $150.') in compact(''.join(s['text'] for s in spans if s['color']==0xff0000)),
-                'bold':any('bold' in s['text'] and s['flags']&16 for s in spans),
-                'italic':any('italic' in s['text'] and s['flags']&2 for s in spans),
-                'table_geometry':False,'underline':False,'strike':False,'highlight':False,'scripts':False}
-        for page in pdf:
-            # A real table must preserve row and column relationships, not
-            # merely print the cell values somewhere in the document.
-            for fee in page.search_for('Fee'):
-                for original in page.search_for('Original'):
-                    for revised in page.search_for('Revised'):
-                        for amount in page.search_for('$1.50'):
-                            for new in page.search_for('$2.75'):
-                                if (fee.x0<amount.x0<new.x0 and abs(fee.y0-amount.y0)<6 and abs(fee.y0-new.y0)<6 and original.y0<fee.y0 and revised.y0<fee.y0 and abs(original.x0-amount.x0)<10 and abs(revised.x0-new.x0)<10):
-                                    checks['table_geometry']=True
-            drawings=page.get_drawings()
-            for key,phrase,low,high in [('underline','underlined',.62,1.15),('strike','obsolete',.22,.75)]:
-                for box in page.search_for(phrase):
-                    for d in drawings:
-                        rect=d['rect']; overlap=max(0,min(box.x1,rect.x1)-max(box.x0,rect.x0))
-                        if rect.height<=2 and overlap>=box.width*.3 and rect.width<=box.width*1.4 and box.y0+low*box.height<=rect.y0<=box.y0+high*box.height:
-                            checks[key]=True
-            for box in page.search_for('Reviewed highlight'):
-                for d in drawings:
-                    fill=d.get('fill')
-                    if fill and len(fill)==3 and fill[0]>.9 and fill[1]>.9 and fill[2]<.2 and (box & d['rect']).get_area()>=box.get_area()*.4:
-                        checks['highlight']=True
-            for b in page.get_text('rawdict')['blocks']:
-                for line in b.get('lines',[]):
-                    chars=[c for span in line['spans'] for c in span['chars'] if not c['c'].isspace()]
-                    s=''.join(c['c'] for c in chars); a=s.find('H2O'); z=s.find('x2.')
-                    if a>=0 and z>=0:
-                        checks['scripts'] |= chars[a+1]['origin'][1]-chars[a]['origin'][1]>.5 and chars[z+1]['origin'][1]-chars[z]['origin'][1]<-.5
-        return checks
-
-
-def signature_checks(path, mode):
-    """Independent synthetic fixture checks, including negative assertions."""
-    with pymupdf.open(path) as pdf:
-        text=compact(''.join(p.get_text() for p in pdf))
-        return {'signature_mode_expected_images':sum(len(p.get_image_info()) for p in pdf)==(2 if mode=='render' else 1),
-                'signature_inventory_policy':('logo.png' in text)==(mode=='list'),
-                'signature_label_visibility':('Syntheticsignaturelogo' in text)==(mode=='list'),
-                'signature_real_attachment_visible':'image001.png' in text and 'diagram.png' in text and 'forwarded.eml' in text}

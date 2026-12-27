@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
 
 class SourceInfo(TypedDict):
+    """Identity of the preserved original EML shared by all records derived from it."""
     original_filename: str
     slugified_filename: str
     bytes: int
@@ -76,10 +77,10 @@ class MimeRecord(_MimeRecordIdentity, total=False):
 
     primary_body_mime_path: str | None
     display_body_mime_path: str | None
-    typesetting_warnings: list[str]
 
 
 class FilenameMetadata(TypedDict):
+    """Portable filename components and the evidence for selecting the sender label."""
     slug: str
     filename_date: str
     filename_time: str
@@ -92,6 +93,7 @@ class FilenameMetadata(TypedDict):
 
 
 class LayerCheck(TypedDict):
+    """One independent historical-equivalence finding and its explanation."""
     result: str
     reason: str
 
@@ -113,7 +115,6 @@ class _DecisionIdentity(TypedDict):
     candidate: bool
     verified: bool
     applied: bool
-    rendered_pdf_checked: bool
 
 
 class QuotationDecision(_DecisionIdentity, total=False):
@@ -141,9 +142,6 @@ class QuotationDecision(_DecisionIdentity, total=False):
     application_error: str
     category: str
     review_required: bool
-    applied_to_plain: bool | None
-    applied_to_html: bool | None
-    rendered_omission_validated: bool
 
 
 # "from" is a persisted key and a Python keyword. Retain its original spelling.
@@ -159,8 +157,7 @@ class LoadedMessage(FilenameMetadata, _MessageHeaders):
     sha256: str
     bytes: int
     original_path: str
-    full_record_path: str | None
-    full_tex_path: str | None
+    _mime_dir: str
     records: list[MimeRecord]
     attachments: list[Attachment]
     msg: EmailMessage
@@ -196,26 +193,20 @@ class MessageRow(LoadedMessage, total=False):
     _retained: RetainedMessage
     reading_body: str
     quotation_decisions: list[QuotationDecision]
-    retained_plain_path: str
-    retained_html_path: str
+    _retained_plain_path: str | None
+    _retained_html_path: str | None
+    retained_body_fingerprints: dict
     signature_images: list[dict]
-    paired_pdf_path: str
-    individual_tex_path: str | None
-    individual_source_path: str | None
-    full_source_path: str | None
     typst_application_verified: int
-    individual_pdf_path: str | None
-    individual_typesetting_warnings: list[str]
-    individual_pages: int
     volume_start_page: int
     volume_end_page: int
     omitted_quote: bool
     matched_sequence: str | None
     master_pdf_path: str | None
-    render_audit: dict
 
 
 class FileEntry(TypedDict):
+    """One published file identified by its archive-relative path, byte count and digest."""
     path: str
     bytes: int
     sha256: str

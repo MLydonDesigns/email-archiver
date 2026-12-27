@@ -15,22 +15,15 @@ from pathlib import Path
 # Collection and execution ----------------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent.parent
 INPUT_DIR = BASE_DIR / "emails"
-OUTPUT_DIR = INPUT_DIR / "outputs"  # Required location; predecessors become outputs-0001, etc.
 VERIFY_EXISTING: Path | str | None = None  # Set to an archive root for verification only.
 RECURSIVE = False  # Include subfolders, excluding archives and staging directories.
 REBUILD_UNCHANGED = False  # Force regeneration; also authorizes changes for compatibility.
 AUTHORIZE_CONFIG_REBUILD = False  # Allow a rebuild when output settings change or are unknown.
 
 # Rendering ------------------------------------------------------------------
-MODE = "both"  # Typst uses both-mode preservation and publishes only the master. Other modes are legacy.
-RENDERER = "xelatex"  # Explicit opt-in to typst during integration qualification.
 TYPST_FONT_DIR: str | None = None  # None uses packaged fonts; optional reviewed font-directory override.
-COMPILE_PDFS = True  # False keeps editable TeX; no rendered PDF validation.
-CREATE_MASTER_PDF = True  # Effective only with compiled reading copies.
 SHOW_PROGRESS = True
-SHOW_READING_REVIEW_FLAGS = False  # Technical flags remain in the audit regardless.
 
-SEQUENCE_WIDTH = 2
 # Reading-copy policy --------------------------------------------------------
 OMIT_VERIFIED_QUOTES = True  # False retains history; original bytes are always retained.
 SIGNATURE_IMAGE_MODE = "list"  # hide, list (placeholder/inventory), render (local PNG/JPEG).
@@ -41,7 +34,7 @@ PRESERVE_MESSAGE_IDS: set[str] = set()
 PRESERVE_SOURCE_SHA256: set[str] = set()
 PRESERVE_SEGMENTS: set[str] = set()
 MANUAL_OMIT_SEGMENTS: set[str] = set()  # Cannot override blocking safeguards.
-MANUAL_OMIT_AUTHORIZATIONS: dict[str, dict[str, str]] = {}  # Optional reviewer/date/reason per ID.
+MANUAL_OMIT_AUTHORIZATIONS: dict[str, dict[str, str]] = {}  # Required reviewer/date/reason for applied manual omissions.
 NUMERIC_DATE_ORDER: str | None = None  # MDY/DMY only when localized dates are known.
 HISTORICAL_EQUIVALENCE_POLICY = "legacy"  # Opt in to outlook-v1 after collection review.
 HISTORICAL_TIMEZONE: str | None = None  # Explicit IANA zone for naive historical dates only.
@@ -51,7 +44,6 @@ HISTORICAL_TIMEZONE: str | None = None  # Explicit IANA zone for naive historica
 SEQUENCE_PATTERN = r"(?:^|_)(\d+)$"  # First capture group is the initial sequence.
 SEQUENCE_WIDTH = 2  # 2–8; choose 3 or 4 for a new growing collection.
 FILENAME_TEMPLATE = "{date}_Seq-{sequence}_Sub-{subject}_From-{sender}"
-MASTER_FILENAME_TEMPLATE = "Updated-{date}_Sub-{subject}_FullCorrespondence.pdf"  # Legacy XeLaTeX only.
 MASTER_SUBJECT_OVERRIDE: str | None = None
 SUBJECT_SLUG_MAX = 80  # Maximum characters in the subject component.
 SENDER_SLUG_MAX = 48  # Maximum characters in the sender component.
@@ -64,20 +56,17 @@ ACRONYMS = {
 }
 
 # Advanced resource limits ---------------------------------------------------
-COMPILE_TIMEOUT_SECONDS = 180  # Per XeLaTeX pass, in seconds.
+COMPILE_TIMEOUT_SECONDS = 180  # Per native compilation pass, in seconds.
 MAX_SOURCE_BYTES = 128 * 1024 * 1024  # Per original EML file, in bytes.
 MAX_DOM_DEPTH = 120  # Maximum number of HTML ancestors.
 MAX_DOM_NODES = 150000  # Maximum parsed HTML descendants.
 MAX_HISTORY = 256  # Maximum historical segments / ancestor traversal.
 
 # Compatibility contracts: do not edit ---------------------------------------
-CONVERTER_VERSION = "0.0.0"
-ARCHIVE_VERSION = "8.0"
-LAYOUT_VERSION = 2  # Legacy XeLaTeX layout.
-TYPST_LAYOUT_VERSION = 3  # Versioned native rendering contracts.
+CONVERTER_VERSION = "0.1.0rc1"
+ARCHIVE_VERSION = "9.0"
+LAYOUT_VERSION = 3  # Master, originals, extracted attachments and manifest.
 RAW_DIR = "00 – Raw EML Files"
-INDIVIDUAL_DIR = "01 - Individual Emails"
-SUPPORT_DIR = "02 - Archive Support"
 
 
 # Explicit provenance and compatibility surface; keep this with the settings.
@@ -86,31 +75,23 @@ _SETTING_NAMES = frozenset({
     'AUTHORIZE_CONFIG_REBUILD',
     'ARCHIVE_VERSION',
     'BASE_DIR',
-    'COMPILE_PDFS',
-    'RENDERER',
     'TYPST_FONT_DIR',
-    'TYPST_LAYOUT_VERSION',
     'CONVERTER_VERSION',
     'COMPILE_TIMEOUT_SECONDS',
-    'CREATE_MASTER_PDF',
     'FILENAME_TEMPLATE',
-    'INDIVIDUAL_DIR',
     'INPUT_DIR',
     'LAYOUT_VERSION',
     'MANUAL_OMIT_SEGMENTS',
     'MANUAL_OMIT_AUTHORIZATIONS',
-    'MASTER_FILENAME_TEMPLATE',
     'MASTER_SUBJECT_OVERRIDE',
     'MAX_DOM_DEPTH',
     'MAX_DOM_NODES',
     'MAX_HISTORY',
     'MAX_SOURCE_BYTES',
-    'MODE',
     'NUMERIC_DATE_ORDER',
     'HISTORICAL_EQUIVALENCE_POLICY',
     'HISTORICAL_TIMEZONE',
     'OMIT_VERIFIED_QUOTES',
-    'OUTPUT_DIR',
     'PRESERVE_MESSAGE_IDS',
     'PRESERVE_SEGMENTS',
     'PRESERVE_SOURCE_SHA256',
@@ -122,14 +103,12 @@ _SETTING_NAMES = frozenset({
     'SEQUENCE_PATTERN',
     'SEQUENCE_WIDTH',
     'SHOW_PROGRESS',
-    'SHOW_READING_REVIEW_FLAGS',
     'SIGNATURE_IMAGE_ALT_TEXTS',
     'SIGNATURE_IMAGE_MODE',
     'SIGNATURE_IMAGE_SHA256',
     'STRIP_FORWARD_PREFIXES',
     'STRIP_REPLY_PREFIXES',
     'SUBJECT_SLUG_MAX',
-    'SUPPORT_DIR',
     'VERIFY_EXISTING',
 })
 
@@ -145,6 +124,7 @@ def _load_private_settings(path: Path) -> dict[str, object]:
     if not isinstance(values, dict):
         raise ValueError("local_config.json must contain an object mapping email addresses to aliases or named settings.")
     def aliases(value):
+        """Validate a case-insensitive address map before applying collection settings."""
         return (isinstance(value, dict)
                 and all(isinstance(k, str) and re.fullmatch(r'[^@\s]+@[^@\s]+', k)
                         and isinstance(v, str) and re.fullmatch(r'[A-Za-z0-9]+', v)
@@ -167,8 +147,6 @@ def _load_private_settings(path: Path) -> dict[str, object]:
         elif key == 'SENDER_ALIASES' and aliases(value):
             result[key] = value
         elif key == 'SIGNATURE_IMAGE_MODE' and isinstance(value, str) and value in {'hide', 'list', 'render'}:
-            result[key] = value
-        elif key == 'RENDERER' and value in ('xelatex', 'typst'):
             result[key] = value
         elif key == 'TYPST_FONT_DIR' and (value is None or isinstance(value, str)):
             result[key] = value
@@ -194,9 +172,6 @@ def _load_private_settings(path: Path) -> dict[str, object]:
     return result
 
 
-def _load_private_aliases(path: Path) -> dict[str, str]:
-    """Retain the historical helper for existing callers."""
-    return _load_private_settings(path).get('SENDER_ALIASES', {})
 
 
 for _key, _value in _load_private_settings(BASE_DIR / "local_config.json").items():
@@ -206,14 +181,8 @@ for _key, _value in _load_private_settings(BASE_DIR / "local_config.json").items
         globals()[_key] = _value
 
 
-def validate(mode: str) -> None:
-    """Reject invalid policy settings before any archive writes.
-
-    A master requested with TeX-only or full mode remains deliberately disabled,
-    as in the original converter. Naming collisions are checked with real sources.
-    """
-    if RENDERER not in ("xelatex", "typst"):
-        raise ValueError("RENDERER must be xelatex or typst.")
+def validate() -> None:
+    """Reject invalid settings before any archive writes."""
     if HISTORICAL_EQUIVALENCE_POLICY not in ("legacy", "outlook-v1"):
         raise ValueError("HISTORICAL_EQUIVALENCE_POLICY must be legacy or outlook-v1.")
     if HISTORICAL_TIMEZONE is not None:
@@ -230,8 +199,6 @@ def validate(mode: str) -> None:
         raise ValueError("SIGNATURE_IMAGE_MODE must be hide, list, or render.")
     if NUMERIC_DATE_ORDER not in {None, "MDY", "DMY"}:
         raise ValueError("Unsupported numeric date order; use None, MDY, or DMY.")
-    if mode not in {"full", "individual", "both"}:
-        raise ValueError("MODE must be full, individual, or both.")
     if type(SEQUENCE_WIDTH) is not int or not 2 <= SEQUENCE_WIDTH <= 8:
         raise ValueError("SEQUENCE_WIDTH must be an integer between 2 and 8.")
     try:

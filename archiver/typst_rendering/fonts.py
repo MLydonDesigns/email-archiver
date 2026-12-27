@@ -13,15 +13,18 @@ LOCK_NAME = 'font-lock.json'
 
 @dataclass(frozen=True)
 class FontLock:
+    """Reviewed directory and exact per-file hashes used to authorize compilation."""
     directory: Path
     files: dict[str, str]
 
     @property
     def fingerprint(self) -> str:
+        """Identify the locked file inventory independently of the machine-specific location."""
         return json_digest(self.files)
 
 
 def inventory(directory: Path) -> dict[str, str]:
+    """Hash local font files and reject links before trusting the directory."""
     files = {}
     for path in sorted(directory.rglob('*')):
         if path.is_symlink() or path.resolve() != path:
@@ -42,6 +45,7 @@ def bundled_font_directory() -> Path:
 
 
 def load_font_lock(directory: str | Path | None = None) -> FontLock:
+    """Check every reviewed font against the recorded inventory; never download at runtime."""
     root = bundled_font_directory() if directory is None else Path(directory).absolute()
     if root.resolve() != root or not root.is_dir():
         raise ValueError('Font directory must be a regular local directory')
@@ -69,6 +73,7 @@ def copy_locked_fonts(lock: FontLock, destination: Path) -> FontLock:
     return load_font_lock(destination)
 
 def main() -> None:
+    """Create a new lock for an explicitly reviewed local override directory."""
     parser = argparse.ArgumentParser(description='Record hashes of a locally obtained, reviewed font set')
     parser.add_argument('directory', type=Path)
     args = parser.parse_args()

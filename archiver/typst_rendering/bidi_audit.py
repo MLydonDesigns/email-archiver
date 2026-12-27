@@ -13,18 +13,22 @@ EDGE_TOL = 0.15
 
 
 def strong(value):
+    """Find the first strong bidi class; neutral punctuation does not choose direction."""
     return next((ud.bidirectional(c) for c in value if ud.bidirectional(c) in ('L','R','AL')), None)
 
 
 def has_rtl(value):
+    """Detect source or extracted characters with strong right-to-left direction."""
     return any(ud.bidirectional(c) in ('R','AL') for c in value)
 
 
 def line_text(line):
+    """Join extracted spans in their supplied order, before any bidi reconstruction."""
     return ''.join(s['text'] for s in line['spans'])
 
 
 def baseline(line):
+    """Return a horizontal baseline only when all span origins agree within tolerance."""
     if tuple(line.get('dir', (1,0))) != (1.,0.) or line.get('wmode',0)!=0:
         return None
     origins=[s.get('origin') for s in line['spans'] if s['text']]

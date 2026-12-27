@@ -36,8 +36,8 @@ class TypstCompilationError(RuntimeError):
 class TypstCompiler:
     """Compile trusted templates in a child process; never fall back to untagged PDFs.
 
-    Empty font_dirs permits the system font environment for candidate testing.
-    Explicit directories disable system fonts. Release font qualification is separate.
+    An omitted font directory selects the packaged, locked resource set.
+    System font discovery is always disabled.
     """
 
     timeout: float = 300
@@ -47,12 +47,14 @@ class TypstCompiler:
     max_pages: int = 500
 
     def __post_init__(self) -> None:
+        """Validate resource limits and resolve explicit local font paths before any child process."""
         if type(self.timeout) not in (float, int) or not math.isfinite(self.timeout) or self.timeout <= 0:
             raise ValueError('Compiler timeout must be finite and positive')
         for limit in (self.max_data_bytes, self.max_pdf_bytes, self.max_pages):
             if type(limit) is not int or limit <= 0:
                 raise ValueError('Compiler resource limits must be positive integers')
-        paths = tuple(Path(p).resolve(strict=True) for p in self.font_dirs)
+        from .fonts import load_font_lock
+        paths = tuple(Path(p).resolve(strict=True) for p in self.font_dirs) if self.font_dirs else (load_font_lock().directory,)
         if any(not p.is_dir() for p in paths):
             raise ValueError('Font paths must be directories')
         object.__setattr__(self, 'font_dirs', paths)
@@ -71,10 +73,10 @@ class TypstCompiler:
                 if path.is_file() and path.suffix.lower() in {'.ttf', '.otf', '.ttc', '.otc'}:
                     fonts.append({'directory_index': index, 'file': path.relative_to(directory).as_posix(),
                                   'sha256': digest(path.read_bytes())})
-        if self.font_dirs and not fonts:
+        if not fonts:
             raise TypstCompilationError('No font files in supplied font directories')
         return {'typst': installed, 'pdf_tags': 'required', 'embedded_fonts': 'provided by pinned Typst binding', 'font_policy':
-                'explicit directories' if self.font_dirs else 'system fonts (unqualified)', 'fonts': fonts,
+                'explicit directories', 'fonts': fonts,
                 'timeout_seconds': self.timeout, 'max_data_bytes': self.max_data_bytes,
                 'max_pdf_bytes': self.max_pdf_bytes, 'max_pages': self.max_pages}
 
@@ -87,13 +89,12 @@ class TypstCompiler:
         source_path, pdf_path = folder / source, folder / output
         if not source_path.is_file() or source_path.is_symlink() or pdf_path.exists() or pdf_path.is_symlink():
             raise TypstCompilationError('Missing template or pre-existing PDF output')
-        data_name = {'index.typ': 'data.json', 'master.typ': 'master.json'}.get(source, 'document.json')
+        data_name = 'master.json' if source == 'master.typ' else 'document.json'
         data = folder / data_name
         if data.exists() and data.stat().st_size > self.max_data_bytes:
             raise TypstCompilationError('Document data exceeds configured limit')
-        options = {'root': str(folder), 'pdf_tags': True}
-        if self.font_dirs:
-            options.update(font_paths=[str(p) for p in self.font_dirs], ignore_system_fonts=True)
+        options = {'root': str(folder), 'pdf_tags': True,
+                   'font_paths': [str(p) for p in self.font_dirs], 'ignore_system_fonts': True}
         try:
             result = subprocess.run(
                 [sys.executable, '-I', str(WORKER), str(source_path), str(pdf_path), json.dumps(options)],
@@ -125,16 +126,15 @@ class TypstCompiler:
         with TemporaryDirectory() as temporary:
             folder = Path(temporary)
             (folder / 'smoke.typ').write_text(
-                '#set document(title: "Compiler smoke test")\n= Compiler smoke test\n' + (
-                    '#text(font: "Liberation Serif")[Serif] #text(font: "Liberation Sans")[Sans] #text(font: "DejaVu Sans Mono")[Mono]'
-                    if self.font_dirs else 'Hello world.'), encoding='utf-8',
+                '#set document(title: "Compiler smoke test")\n= Compiler smoke test\n'
+                '#text(font: "Liberation Serif")[Serif] #text(font: "Liberation Sans")[Sans] #text(font: "DejaVu Sans Mono")[Mono]',
+                encoding='utf-8',
             )
             warnings = self.compile(folder, 'smoke.typ', 'smoke.pdf')
             if warnings or not passed(audit_tags(folder / 'smoke.pdf')):
                 raise TypstCompilationError('Compiler smoke test failed tagging or warning checks')
-            if self.font_dirs:
-                with pymupdf.open(folder / 'smoke.pdf') as pdf:
-                    names = [re.sub(r'[^a-z0-9]', '', f[3].lower()) for page in pdf for f in page.get_fonts()]
-                required = ('liberationserif', 'liberationsans', 'dejavusansmono')
-                if any(not any(family in name for name in names) for family in required):
-                    raise TypstCompilationError('Compiler smoke test did not embed all required font families')
+            with pymupdf.open(folder / 'smoke.pdf') as pdf:
+                names = [re.sub(r'[^a-z0-9]', '', f[3].lower()) for page in pdf for f in page.get_fonts()]
+            required = ('liberationserif', 'liberationsans', 'dejavusansmono')
+            if any(not any(family in name for name in names) for family in required):
+                raise TypstCompilationError('Compiler smoke test did not embed all required font families')

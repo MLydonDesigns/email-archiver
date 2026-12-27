@@ -12,34 +12,19 @@ from tqdm.auto import tqdm
 import json
 import os
 import re
-import shutil
-import csv
 import stat
 import sys
 
 from . import config
-from .common import csv_safe_cell, progress, sha, sha_file
+from .common import progress, sha, sha_file
 from .metadata import get_date
-from .models import FileEntry, MessageRow
+from .models import FileEntry
+from .layout import ATTACHMENTS_FOLDER, WORK_FOLDER
 
 def create_archive_folders(root: Path) -> None:
-    """Create the same directory tree in staging for every rendering mode."""
-    (root / config.RAW_DIR).mkdir()
-    (root / config.INDIVIDUAL_DIR).mkdir()
-    support = root / config.SUPPORT_DIR
-    support.mkdir()
-    for name in ('LaTeX Sources', 'Complete Records', 'Attachments', 'Verification'):
-        (support / name).mkdir()
-
-
-def publish_individual_pdf(root: Path, row: MessageRow, source: Path) -> None:
-    """Pair a final PDF with its EML stem and record the archive-relative path."""
-    # In full-only mode the public copy is the complete record. In both other
-    # modes it is the condensed reading copy. Never overwrite a colliding stem.
-    dest = root / config.INDIVIDUAL_DIR /f"{row['name']}.pdf"
-    with source.open('rb') as src, dest.open('xb') as stream:
-        shutil.copyfileobj(src, stream)
-    row['paired_pdf_path'] = dest.relative_to(root).as_posix()
+    """Create the two published folders and the private generation workspace."""
+    for name in (config.RAW_DIR, ATTACHMENTS_FOLDER, WORK_FOLDER):
+        (root / name).mkdir()
 
 
 def write_json(path: Path, obj: object) -> None:
@@ -59,6 +44,7 @@ def _safe_tree(root: Path):
     """Walk without descending through reparse points or special directories."""
     seen = set()
     def fail(error):
+        """Propagate traversal errors rather than silently skipping unexamined filesystem entries."""
         raise error
     for current, directories, files in os.walk(root, onerror=fail, followlinks=False):
         for name in sorted(directories + files):
@@ -143,362 +129,83 @@ def _check_fingerprint(path: str, digest: str, size: int | None,
         errors.append(f'{label}: {path}')
 
 
-def _verify_complete_record(row: dict, inventory: dict[str, FileEntry],
-                            compile_complete: bool, errors: list[str], *, native: bool = False,
-                            compact_native: bool = False) -> None:
-    """Check V8 layout-2 source copies, saved MIME representations and attachments.
-
-    This checks recorded fingerprints and cross-references, not whether the MIME
-    parser correctly interpreted an email. A trusted manifest is still required.
-    """
-    records = row['records']
-    if not isinstance(records, list) or not records:
-        errors.append('Missing complete record for sequence ' + row['sequence'])
-        return
-    top_source = PurePosixPath(row['full_record_path'] if native else row['full_tex_path'])
-    folder = top_source.parent.parent
-    if (top_source.name != ('record.pdf' if native else 'record.tex') or top_source.parent.name != records[0]['record_id']
-            or folder.name != row['slug']
-            or folder.parent.name.casefold() != 'complete records'
-            or folder.parent.parent.as_posix().casefold() != config.SUPPORT_DIR.casefold()):
-        errors.append('Incorrect complete-record path for sequence ' + row['sequence'])
-        return
-    expected_pdf = top_source.with_suffix('.pdf').as_posix() if compile_complete else None
-    if row.get('full_record_path') != expected_pdf:
-        errors.append('Incorrect complete PDF path for sequence ' + row['sequence'])
-    duplicate_source = (folder / 'source.eml').as_posix()
-    if compact_native:
-        if duplicate_source in inventory:
-            errors.append('Duplicate top-level EML in compact archive: ' + row['sequence'])
-    else:
-        _check_fingerprint(duplicate_source, row['sha256'], row['bytes'],
-                           inventory, errors, 'Complete source copy mismatch')
-    record_ids = set()
-    embedded_ids = set()
-    attachment_parts = {}
-    for index, record in enumerate(records):
-        record_id = record['record_id']
-        if (not _relative_file_path(record_id) or '/' in record_id or record_id in record_ids):
-            errors.append(f'Unsafe or duplicate complete record ID: {record_id!r}')
-            continue
-        record_ids.add(record_id)
-        record_folder = folder / record_id
-        if not native and (record_folder / 'record.tex').as_posix() not in inventory:
-            errors.append('Missing complete record TeX: ' + record_id)
-        if compile_complete and (record_folder / 'record.pdf').as_posix() not in inventory:
-            errors.append('Missing complete record PDF: ' + record_id)
-        source_info = record['source']
-        if (source_info['sha256'] != row['sha256'] or source_info['bytes'] != row['bytes']
-                or source_info['sequence'] != row['sequence']):
-            errors.append('Inconsistent source identity: ' + record_id)
-        if index == 0:
-            representation = PurePosixPath(row['original_path']) if compact_native else folder / 'source.eml'
-            if record['record_representation'] != 'original EML bytes':
-                errors.append('Top-level record is not labelled as original EML: ' + record_id)
-        else:
-            representation = record_folder / 'embedded-reserialized.eml'
-            if record['record_representation'] == 'original EML bytes':
-                errors.append('Embedded record incorrectly labelled as original EML: ' + record_id)
-        _check_fingerprint(representation.as_posix(), record['record_representation_sha256'],
-                           record['record_representation_bytes'], inventory, errors,
-                           'Record representation mismatch')
-        part_ids = set()
-        for part in record['mime_parts']:
-            part_id = part['mime_path']
-            if part_id in part_ids:
-                errors.append(f'Duplicate MIME part: {record_id} / {part_id}')
-            part_ids.add(part_id)
-            embedded_ids.update(part.get('embedded_records', []))
-            saved = part.get('saved_as')
-            if saved is None:
-                continue
-            if not _relative_file_path(saved) or not PurePosixPath(saved).is_relative_to('parts'):
-                errors.append(f'Unsafe MIME payload path: {record_id} / {saved!r}')
-                continue
-            _check_fingerprint((record_folder / saved).as_posix(), part['sha256'], part['bytes'],
-                               inventory, errors, 'MIME payload mismatch')
-            if part['attachment_or_inline_resource']:
-                attachment_parts[(record_id, part_id)] = part
-    if embedded_ids != record_ids - {records[0]['record_id']}:
-        errors.append('Inconsistent embedded record references for sequence ' + row['sequence'])
-    for item in row['attachments']:
-        key = (item['record_id'], item['mime_path'])
-        original = attachment_parts.pop(key, None)
-        if original is None or any(item[k] != original[k] for k in ('sha256', 'bytes', 'saved_as')):
-            errors.append(f'Inconsistent attachment reference: {key}')
-        expected_attachment = (folder.parent.parent / 'Attachments' / row['slug'] /
-                               item['record_id'] / PurePosixPath(item['saved_as']).name).as_posix()
-        if item['archive_path'] != expected_attachment:
-            errors.append(f'Incorrect attachment copy path: {key}')
-        _check_fingerprint(item['archive_path'], item['sha256'], item['bytes'], inventory,
-                           errors, 'Attachment copy mismatch')
-    if attachment_parts:
-        errors.append('Missing attachment inventory entries for sequence ' + row['sequence'])
-
-
 def _verify_messages(manifest: dict, inventory: dict[str, FileEntry], errors: list[str]) -> None:
-    """Check archive metadata without opening paths supplied by message rows."""
-    layout = manifest.get('layout_version', 1)
-    current_schema = manifest.get('schema_version') == config.ARCHIVE_VERSION
-    current_layout = layout in (config.LAYOUT_VERSION, config.TYPST_LAYOUT_VERSION)
-    native = layout == config.TYPST_LAYOUT_VERSION
-    contract = manifest.get('renderer_artifacts', {}).get('contract_version')
-    compact_native = native and contract == 2
-    master_only = native and contract == 3
-    pdf_dir = config.INDIVIDUAL_DIR if current_layout else '.'
-    settings = manifest.get('settings', {})
-    messages = manifest.get('messages', [])
-    if not isinstance(messages, list) or (current_schema and not messages):
-        errors.append('Expected a non-empty message inventory for V8.')
-        return
-    master = manifest.get('master_pdf_path')
-    if current_layout and master and Path(master).parent != Path('.'):
-        errors.append('Master PDF must be in the archive root.')
-    if current_schema and settings.get('create_master_pdf') and not master:
-        errors.append('Missing master PDF path.')
-    if master and master not in inventory:
-        errors.append('Master PDF missing from manifest.')
+    """Validate message identity, original-file paths and contiguous master ranges."""
+    master = manifest['master_pdf_path']
+    if not _relative_file_path(master) or '/' in master or master not in inventory or not master.endswith('.pdf'):
+        errors.append('Missing or incorrect master PDF path')
     source_paths_seen = set()
     input_paths_seen = set()
     sequences = set()
     last_page = None
-    if current_schema and current_layout:
-        mode = settings['mode']
-        compile_pdfs = settings['compile_pdfs']
-        if mode not in {'full', 'individual', 'both'} or type(compile_pdfs) is not bool:
-            errors.append('Invalid V8 rendering settings.')
-        if native and (settings.get('renderer') != 'typst' or mode != 'both' or not compile_pdfs or not settings.get('create_master_pdf')):
-            errors.append('Invalid native Typst archive settings.')
-        if not native and settings.get('renderer', 'xelatex') != 'xelatex':
-            errors.append('Invalid legacy renderer setting.')
-        if type(settings.get('create_master_pdf')) is not bool:
-            errors.append('Invalid master rendering setting.')
-        if not settings.get('create_master_pdf') and master:
-            errors.append('Unexpected master PDF for disabled master rendering.')
-        if settings.get('create_master_pdf') and (mode == 'full' or not compile_pdfs):
-            errors.append('Master PDF requested without compiled reading copies.')
-    for row in messages:
+    for row in manifest['messages']:
         sequence = row['sequence']
+        if not isinstance(sequence, str) or not re.fullmatch(r'[0-9]{1,8}', sequence):
+            errors.append(f'Invalid source sequence: {sequence!r}')
+            continue
+        if int(sequence) in sequences:
+            errors.append('Duplicate source sequence: ' + sequence)
+        sequences.add(int(sequence))
+        input_path = row['source_relative_path']
         original_path = row['original_path']
-        if current_schema or layout == 1:
-            if not isinstance(sequence, str) or not re.fullmatch(r'[0-9]{1,8}', sequence):
-                errors.append(f'Invalid source sequence: {sequence!r}')
-            elif int(sequence) in sequences:
-                errors.append('Duplicate source sequence: ' + sequence)
-            else:
-                sequences.add(int(sequence))
-            input_path = row.get('source_relative_path') or row['filename']
-            if not _relative_file_path(input_path):
-                errors.append(f'Unsafe source-relative path: {input_path!r}')
-            elif input_path.casefold() in input_paths_seen or original_path in source_paths_seen:
-                errors.append('Duplicate source path for sequence ' + sequence)
-            if isinstance(input_path, str):
-                input_paths_seen.add(input_path.casefold())
-            source_paths_seen.add(original_path)
-        for key in ('full_record_path', 'full_tex_path', 'individual_tex_path', 'individual_pdf_path',
-                    'retained_plain_path', 'retained_html_path', 'master_pdf_path'):
-            if row.get(key) and row[key] not in inventory:
-                errors.append('Unlisted ' + key + ' for record ' + sequence)
-        if current_layout:
-            if row.get('master_pdf_path') != master:
-                errors.append('Inconsistent master PDF path for record ' + sequence)
-            if row.get('individual_pdf_path') != row.get('paired_pdf_path') and settings['mode'] != 'full':
-                errors.append('Inconsistent individual PDF path for record ' + sequence)
-            for key in ('full_record_path', 'full_tex_path', 'individual_tex_path', 'retained_plain_path', 'retained_html_path'):
-                if row.get(key) and not Path(row[key].casefold()).is_relative_to(config.SUPPORT_DIR.casefold()):
-                    errors.append('Incorrect support path for ' + key + ' in record ' + sequence)
-        _check_fingerprint(original_path, row['sha256'], row.get('bytes'), inventory, errors,
-                           'Source hash mismatch')
-        if manifest.get('schema_version') in {'4.0', '5.0', '5.1', '6.0', '7.0', '7.1', config.ARCHIVE_VERSION}:
-            source = Path(original_path)
-            if source.parent.as_posix().casefold() != config.RAW_DIR.casefold() or source.stem != row['slug']:
-                errors.append('Incorrect EML pairing: ' + sequence)
-            if settings['compile_pdfs'] and not master_only:
-                pdf = Path(row.get('paired_pdf_path') or 'missing')
-                if (pdf.parent.as_posix().casefold() != pdf_dir.casefold() or pdf.stem != source.stem
-                        or pdf.suffix != '.pdf' or pdf.as_posix() not in inventory):
-                    errors.append('Missing or incorrect PDF pairing: ' + sequence)
-        if current_schema and current_layout:
-            if master_only:
-                if any(row.get(key) is not None for key in ('full_record_path', 'full_tex_path', 'individual_tex_path',
-                        'individual_pdf_path', 'paired_pdf_path', 'individual_pages', 'individual_source_path',
-                        'full_source_path', 'retained_plain_path', 'retained_html_path')):
-                    errors.append('Unexpected per-message artifact pointer: ' + sequence)
-            elif mode != 'full':
-                required = ['retained_plain_path']
-                if not compact_native:
-                    required.append('individual_source_path' if native else 'individual_tex_path')
-                for key in required:
-                    if not row.get(key):
-                        errors.append('Missing ' + key + ' for record ' + sequence)
-                display = next((part for part in row['records'][0]['mime_parts']
-                                if part['mime_path'] == row.get('display_body_path')), None)
-                if display and display['content_type'] == 'text/html' and not row.get('retained_html_path'):
-                    errors.append('Missing retained HTML for record ' + sequence)
-                if compile_pdfs and not row.get('individual_pdf_path'):
-                    errors.append('Missing reading PDF for record ' + sequence)
-            if master:
-                first, end, count = (row['volume_start_page'], row['volume_end_page'], row['individual_pages'])
-                if (not all(type(n) is int for n in (first, end)) or first <= 1
-                        or (not master_only and (type(count) is not int or count <= 0)) or end < first or (not native and end - first + 1 != count)
-                        or (last_page is not None and first != last_page + 1)):
-                    errors.append('Inconsistent master page range for record ' + sequence)
-                last_page = end
-            if not master_only:
-                _verify_complete_record(row, inventory, compile_pdfs and mode != 'individual', errors,
-                                        native=native, compact_native=compact_native)
-    if current_schema:
-        raw_files = {name for name in inventory if Path(name).parent.as_posix().casefold() == config.RAW_DIR.casefold()
-                     and Path(name).suffix.lower() == '.eml'}
-        if raw_files != source_paths_seen:
-            errors.append('Raw EML inventory does not correspond to the message inventory.')
+        if not _relative_file_path(input_path) or not _relative_file_path(original_path):
+            errors.append('Unsafe source path for sequence ' + sequence)
+            continue
+        if input_path.casefold() in input_paths_seen or original_path in source_paths_seen:
+            errors.append('Duplicate source path for sequence ' + sequence)
+        if PurePosixPath(input_path).name != row['filename']:
+            errors.append('Source filename disagrees with relative path: ' + sequence)
+        input_paths_seen.add(input_path.casefold())
+        source_paths_seen.add(original_path)
+        if original_path != f"{config.RAW_DIR}/{row['slug']}.eml" or row['name'] != row['slug']:
+            errors.append('Incorrect EML pairing: ' + sequence)
+        _check_fingerprint(original_path, row['sha256'], row['bytes'], inventory, errors, 'Source hash mismatch')
+        if row['master_pdf_path'] != master:
+            errors.append('Inconsistent master PDF path for record ' + sequence)
+        first, end = row['volume_start_page'], row['volume_end_page']
+        if (not all(type(n) is int for n in (first, end)) or first <= 1 or end < first
+                or (last_page is not None and first != last_page + 1)):
+            errors.append('Inconsistent master page range for record ' + sequence)
+        last_page = end
+        if not isinstance(row['records'], list) or not row['records']:
+            errors.append('Missing MIME record for sequence ' + sequence)
+        for item in row['attachments']:
+            _check_fingerprint(item['archive_path'], item['sha256'], item['bytes'], inventory, errors, 'Attachment copy mismatch')
+    raw_files = {name for name in inventory if PurePosixPath(name).parent.as_posix() == config.RAW_DIR}
+    if raw_files != source_paths_seen:
+        errors.append('Raw EML inventory does not correspond to the message inventory')
 
 
-
-def _verify_artifacts(root: Path, manifest: dict, inventory: dict[str, FileEntry], errors: list[str]) -> None:
-    """Cross-check verified audit artifacts and actual compiled page relationships."""
-    from pypdf import PdfReader
-    support = config.SUPPORT_DIR
-    # Historical layout-2 folder labels may differ only by case.
-    def entry(relative):
-        matches = [name for name in inventory if name.casefold() == relative.casefold()]
-        if len(matches) != 1:
-            errors.append('Missing required artifact: ' + relative)
-            return None
-        return root / matches[0]
-    verification = support + '/Verification/'
-    master_only = (manifest.get('layout_version') == config.TYPST_LAYOUT_VERSION
-                   and manifest.get('renderer_artifacts', {}).get('contract_version') == 3)
-    compact_native = (manifest.get('layout_version') == config.TYPST_LAYOUT_VERSION
-                      and manifest.get('renderer_artifacts', {}).get('contract_version') in (2, 3))
-    if not master_only:
-        entry(verification + 'Processing_Log.txt')
-    if not compact_native:
-        decisions_path = entry(verification + 'Quotation_Decisions.json')
-        omissions_path = entry(verification + 'omitted_content.json')
-        entry(verification + 'Repetition_Audit.txt')
-        entry(verification + 'converter.py')
-    if not master_only:
-        audit_path = entry(support + '/Correspondence_Audit.csv')
-        index_path = entry(support + '/Correspondence_Index.csv')
-    if errors:
-        return
+def _verify_decisions(manifest: dict, errors: list[str]) -> None:
+    """Validate decision identity and policy invariants before reconstructing cuts."""
     rows = manifest['messages']
-    recorded = [d for row in rows for d in row.get('quotation_decisions', [])]
-    by_id = {d['segment_id']: d for d in recorded}
-    if len(by_id) != len(recorded):
+    decisions = [d for row in rows for d in row['quotation_decisions']]
+    if len({d['segment_id'] for d in decisions}) != len(decisions):
         errors.append('Duplicate quotation decision identifiers')
-    applied = [d for d in recorded if d['applied']]
-    if not compact_native:
-        decisions = json.loads(decisions_path.read_text(encoding='utf-8'))
-        omissions = json.loads(omissions_path.read_text(encoding='utf-8'))
-        if decisions['version'] != manifest['schema_version'] or omissions['version'] != manifest['schema_version']:
-            errors.append('Inconsistent decision schema')
-        if (len(decisions['decisions']) != len(recorded)
-                or len({d['segment_id'] for d in decisions['decisions']}) != len(recorded)
-                or any(by_id.get(d['segment_id']) != d for d in decisions['decisions'])):
-            errors.append('Quotation decision records disagree')
-        applied = [d for d in decisions['decisions'] if d['applied']]
-        if applied != omissions['omissions']:
-            errors.append('Applied omission records disagree')
-    if (manifest['omission_count'] != len(applied)
-            or manifest['pdf_validated_omissions'] != sum(d.get('rendered_omission_validated', False) for d in applied)):
-        errors.append('Applied omission records disagree')
+    counts = {'omission_count': sum(d['applied'] for d in decisions),
+              'retained_modified_count': sum(d['category'] == 'RetainedModified' for d in decisions),
+              'uncertain_count': sum(d['outcome'] == 'UNCERTAIN' for d in decisions),
+              'review_count': sum(d['review_required'] for d in decisions)}
+    if any(type(manifest.get(key)) is not int or manifest[key] != value for key, value in counts.items()):
+        errors.append('Recorded historical decision counts disagree')
     by_sequence = {row['sequence']: row for row in rows}
     for row in rows:
-        ds = row.get('quotation_decisions', [])
-        row_applied = [d for d in ds if d['applied']]
-        if manifest['settings']['mode'] != 'full' and (row.get('omitted_quote') is not bool(row_applied) or row.get('matched_sequence') != (row_applied[0].get('matched_sequence') if row_applied else None)):
+        applied = [d for d in row['quotation_decisions'] if d['applied']]
+        if row['omitted_quote'] is not bool(applied) or row['matched_sequence'] != (applied[0]['matched_sequence'] if applied else None):
             errors.append('Manifest omission summary disagrees: ' + row['sequence'])
-        for d in ds:
+        for d in row['quotation_decisions']:
             if (d['source_sequence'] != row['sequence'] or d['source_sha256'] != row['sha256']
-                    or d['source_message_id'] != row['message_id']
-                    or type(d['applied']) is not bool or (d['action'] == 'omit') != d['applied']
+                    or d['source_message_id'] != row['message_id'] or type(d['applied']) is not bool
+                    or (d['action'] == 'omit') != d['applied']
                     or (d['applied'] and (not d['approved'] or not (d['verified'] or d['manual_override'] == 'omit')))):
                 errors.append('Inconsistent omission decision: ' + d['segment_id'])
             if d['applied']:
                 ref = by_sequence.get(d['matched_sequence'])
                 if not ref or ref['sha256'] != d.get('matched_source_sha256') or ref['message_id'] != d['matched_message_id']:
                     errors.append('Omission reference identity mismatch: ' + d['segment_id'])
-                for key, content in (('removed_content_sha256_utf8', 'removed_content'), ('removed_html_sha256_utf8', 'removed_html_reserialized')):
-                    if master_only:
-                        if content in d:
-                            errors.append('Unexpected duplicate omitted fragment: ' + d['segment_id'])
-                        # Exact fragment bytes are reconstructed and hashed by
-                        # the master-only verifier below.
-                    elif key in d and sha(d[content].encode()) != d[key]:
-                        errors.append('Omission content hash mismatch: ' + d['segment_id'])
-    if master_only:
-        if not errors:
-            from .typst_rendering.verification import verify_native_artifacts
-            verify_native_artifacts(root, manifest, inventory, errors)
-        return
-    with audit_path.open(encoding='utf-8-sig', newline='') as stream:
-        audit = list(csv.DictReader(stream))
-    with index_path.open(encoding='utf-8-sig', newline='') as stream:
-        index = list(csv.DictReader(stream))
-    if len(audit) != len(rows) or len(index) != len(rows):
-        errors.append('Inconsistent correspondence index or audit length')
-    else:
-        for row, a, i in zip(rows, audit, index):
-            if (a['Source Sequence'] != row['sequence'] or a['Source SHA-256'] != row['sha256']
-                    or a['Omitted Segments'] != str(sum(d['applied'] for d in row.get('quotation_decisions', [])))
-                    or a['Historical Segments'] != str(len(row.get('quotation_decisions', [])))
-                    or a['PDF Validated Omissions'] != str(sum(d.get('rendered_omission_validated', False) for d in row.get('quotation_decisions', [])))
-                    or a['Retained Modified'] != str(sum(d.get('category') == 'RetainedModified' for d in row.get('quotation_decisions', [])))
-                    or a['Uncertain Segments'] != str(sum(d.get('outcome') == 'UNCERTAIN' for d in row.get('quotation_decisions', [])))
-                    or i['sequence'] != row['sequence'] or i['sha256'] != row['sha256']
-                    or any(i[k] != ('' if row.get(k) is None else str(csv_safe_cell(row[k])))
-                           for k in ('volume_start_page', 'volume_end_page', 'individual_pages', 'filename', 'source_relative_path', 'original_path', 'slug', 'paired_pdf_path', 'full_record_path', 'full_tex_path', 'individual_pdf_path', 'individual_tex_path', 'master_pdf_path', 'message_id', 'matched_sequence', 'omitted_quote'))):
-                errors.append('Inconsistent correspondence index or audit: ' + row['sequence'])
-            if manifest.get('layout_version') == config.TYPST_LAYOUT_VERSION:
-                if (a.get('Generated PDF Path') != csv_safe_cell(row['paired_pdf_path'])
-                        or a.get('Master PDF Path') != csv_safe_cell(row['master_pdf_path'])
-                        or a.get('Typst Verified Omission Applications') != str(row['typst_application_verified'])
-                        or any(i.get(k) != (csv_safe_cell(row.get(k)) or '') for k in ('individual_source_path', 'full_source_path'))):
-                    errors.append('Inconsistent native audit/index paths: ' + row['sequence'])
-    if not manifest['settings']['compile_pdfs']:
-        return
-    if manifest.get('layout_version') == config.TYPST_LAYOUT_VERSION:
-        from .typst_rendering.verification import verify_native_artifacts
-        verify_native_artifacts(root, manifest, inventory, errors)
-        return
-    master_name = manifest.get('master_pdf_path')
-    try:
-        from contextlib import ExitStack
-        with ExitStack() as stack:
-            def reader(name):
-                return PdfReader(stack.enter_context((root / name).open('rb')))
-            master = reader(master_name) if master_name else None
-            index_pdf = entry(support + '/Volume_Index.pdf') if master else None
-            if master and index_pdf is None:
-                return
-            index = reader(index_pdf.relative_to(root).as_posix()) if master else None
-            index_pages = len(index.pages) if index else 0
-            if master:
-                if any(page.extract_text() != master.pages[i].extract_text() for i, page in enumerate(index.pages)):
-                    errors.append('Master index content mismatch')
-                expected_destinations = [0] + [r['volume_start_page'] - 1 for r in rows]
-                destinations = [master.get_destination_page_number(d) for d in master.outline]
-                if destinations != expected_destinations or rows[0]['volume_start_page'] != index_pages + 1 or rows[-1]['volume_end_page'] != len(master.pages):
-                    errors.append('Master PDF page ranges or bookmarks disagree')
-            for row in rows:
-                if manifest['settings']['mode'] == 'full':
-                    if not len(reader(row['full_record_path']).pages):
-                        errors.append('Complete PDF has no pages: ' + row['sequence'])
-                    if inventory[row['paired_pdf_path']]['sha256'] != inventory[row['full_record_path']]['sha256']:
-                        errors.append('Full-mode paired PDF differs from complete record')
-                    continue
-                pdf = reader(row['individual_pdf_path'])
-                if len(pdf.pages) != row['individual_pages']:
-                    errors.append('Actual PDF page count mismatch: ' + row['sequence'])
-                if master and all(0 <= i < len(master.pages) for i in range(row['volume_start_page']-1, row['volume_end_page'])):
-                    for individual, i in zip(pdf.pages, range(row['volume_start_page']-1, row['volume_end_page'])):
-                        if individual.extract_text() != master.pages[i].extract_text():
-                            errors.append('Master PDF content mismatch: ' + row['sequence'])
-                            break
-    except Exception as exc:
-        errors.append(f'Cannot verify PDF relationships: {exc}')
+                if 'removed_content' in d or 'removed_html_reserialized' in d:
+                    errors.append('Unexpected duplicate omitted fragment: ' + d['segment_id'])
+
 
 def _load_verified_manifest(root: Path) -> tuple[dict, str]:
     """Read once, verify this exact manifest, and return its SHA-256 for publication."""
@@ -511,27 +218,34 @@ def _load_verified_manifest(root: Path) -> tuple[dict, str]:
             raise RuntimeError(f'Verification failed: manifest must be a regular file: {manifest_path}')
         raw = manifest_path.read_bytes()
         manifest = json.loads(raw)
-        if not isinstance(manifest, dict) or not isinstance(manifest['files'], list):
-            raise ValueError('Expected a manifest object with a file inventory')
-        schema = manifest.get('schema_version')
-        if schema not in {'4.0', '5.0', '5.1', '6.0', '7.0', '7.1', '8.0'}:
-            raise RuntimeError(f'Unsupported archive schema: {schema!r}')
-        layout = manifest.get('layout_version', 1)
-        if type(layout) is not int or layout not in (1, 2, 3) or (layout in (2, 3) and schema != '8.0'):
-            raise RuntimeError(f'Unsupported schema/layout combination: {schema!r}/{layout!r}')
+        if not isinstance(manifest, dict):
+            raise ValueError('Expected a manifest object')
+        schema, layout = manifest.get('schema_version'), manifest.get('layout_version')
+        from .typst_rendering.lineage import MASTER_CONTRACT_VERSION
+        if (schema != config.ARCHIVE_VERSION or type(layout) is not int or layout != config.LAYOUT_VERSION
+                or manifest.get('renderer_artifacts', {}).get('contract_version') != MASTER_CONTRACT_VERSION):
+            raise RuntimeError(f'Unsupported production archive contract: schema {schema!r}, layout {layout!r}. '
+                               'Keep the existing archive and build from original EMLs in a new input folder.')
         if not manifest['files'] or not isinstance(manifest['messages'], list) or not manifest['messages']:
             raise ValueError('Expected non-empty message inventory and file inventory')
-        settings = manifest['settings']
-        if not isinstance(settings, dict) or type(settings['compile_pdfs']) is not bool or ('mode' in settings and settings['mode'] not in {'both', 'full', 'individual'}):
-            raise ValueError('Invalid rendering settings')
+        if manifest['settings']['renderer'] != 'typst':
+            raise ValueError('Invalid native renderer setting')
+        if not isinstance(manifest.get('files'), list):
+            raise ValueError('Expected a file inventory')
         if manifest.get('status') not in {'complete', 'completed_with_warnings'}:
             raise RuntimeError('Archive did not complete.')
         # Inspect the complete tree before hashing any declared path.
         list(_safe_tree(root))
         inventory = _verified_inventory(root, manifest['files'], errors)
         _verify_messages(manifest, inventory, errors)
-        if not errors and layout in (2, 3):
-            _verify_artifacts(root, manifest, inventory, errors)
+        _verify_decisions(manifest, errors)
+        if not errors:
+            from .typst_rendering.master_archive import verify_master_archive
+            from pypdf.errors import PdfReadError
+            try:
+                verify_master_archive(root, manifest, inventory)
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError, AttributeError, PdfReadError) as exc:
+                errors.append(f'Native Typst verification failed: {exc}')
     except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
         raise RuntimeError(f'Verification failed: malformed manifest at {manifest_path}: {exc}') from exc
     if errors:
@@ -545,12 +259,11 @@ def _load_verified_manifest(root: Path) -> tuple[dict, str]:
 
 
 def verify_archive(folder: Path | str) -> bool:
-    """Verify file bytes and manifest consistency; raise on failure, return True on success.
+    """Verify the production contract, raising on failure and returning True on success.
 
-    Legacy layouts retain their historical pairing rules. Layout 3 also
-    reconstructs the native source projection and checks actual PDF content
-    and recorded cut application. Historical eligibility is not reevaluated.
-    No authenticity claim is made.
+    Reconstruct source views under archived policy, check the actual master,
+    and bind recorded cuts to its page ranges. This does not prove authorship,
+    delivery, authenticity, formal PDF accessibility or historical eligibility.
     """
     root = Path(folder).absolute()
     if root.resolve() != root or _linked(root):
@@ -565,21 +278,17 @@ class ArchiveVersion:
     digest: str
     messages: list[dict]
     backup: Path
-    layout: int
-    settings: dict | None = None
-    effective: dict | None = None
+    effective: dict
 
 
 def previous_archive(root: Path) -> ArchiveVersion | None:
-    """Only rotate a verified V8 archive, never an unrelated directory or link."""
+    """Only rotate a verified production archive, never an unrelated directory or link."""
     if root.is_symlink() or root.resolve() != root or (root.exists() and _linked(root)):
         raise FileExistsError(f'Archive destination cannot be a link or junction: {root}')
     if not root.exists():
         return None
     try:
         manifest, digest = _load_verified_manifest(root)
-        if manifest['schema_version'] != config.ARCHIVE_VERSION or not manifest['messages']:
-            raise ValueError('Expected a non-empty V8 archive')
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
         raise FileExistsError(f'Cannot safely update {root}. Existing files left intact. {exc}') from exc
     number = 1
@@ -587,30 +296,21 @@ def previous_archive(root: Path) -> ArchiveVersion | None:
     while backup.exists() or backup.is_symlink():
         number += 1
         backup = root.with_name(f'outputs-{number:04d}')
-    effective = next((e['path'] for e in manifest['files'] if e['path'].casefold() ==
-                      (config.SUPPORT_DIR + '/Verification/effective_config.json').casefold()), None)
-    effective_data = manifest.get('effective_config') if manifest.get('renderer_artifacts', {}).get('contract_version') == 3 else None
-    if effective:
-        raw = (root / effective).read_bytes()
-        expected = next(e for e in manifest['files'] if e['path'] == effective)
-        if sha(raw) != expected['sha256']:
-            raise RuntimeError('Predecessor effective configuration changed during verification')
-        effective_data = json.loads(raw)
-    return ArchiveVersion(digest, manifest['messages'], backup, manifest.get('layout_version', 1),
-                          manifest['settings'], effective_data)
+    return ArchiveVersion(digest, manifest['messages'], backup, manifest['effective_config'])
 
 
 def source_paths(folder: Path) -> list[Path]:
     """Prune archive trees before descent, including incomplete staging folders."""
     paths = []
     def fail(error):
+        """Propagate traversal errors rather than silently skipping unexamined filesystem entries."""
         raise error
     for current, directories, files in os.walk(folder, onerror=fail):
         base = Path(current)
         resolved_base = base.resolve()
         directories[:] = [name for name in directories if config.RECURSIVE
                           and not re.fullmatch(r'outputs(?:-\d+)?', name, re.I)
-                          and not name.startswith(('.email-archive-v8-', '.v8-'))
+                          and not name.startswith(('.email-archive-', '.v8-', '.archive-stage-'))
                           and not (base / name / 'manifest.json').is_file()
                           and not _linked(base / name)
                           and (base / name).resolve() == resolved_base / name]
@@ -703,6 +403,7 @@ def collect_sources(input_dir: Path, previous: ArchiveVersion | None, *,
     if not previous:
         numbered = {n: replace(s, sequence=str(n).zfill(width)) for n, s in numbered.items()}
     def chronological(source):
+        """Order new unnumbered sources by UTC date, then deterministic path tie-break."""
         date = get_date(source.header)
         return date is None, date, source.path
     additions.sort(key=chronological)
@@ -716,8 +417,11 @@ def collect_sources(input_dir: Path, previous: ArchiveVersion | None, *,
 
 def publish_archive(staged: Path, current: Path, previous: ArchiveVersion | None) -> None:
     """Serialize the two same-directory renames and roll back a failed promotion."""
-    lock = current.parent / '.email-archive-v8-publish'
-    lock.mkdir()
+    lock = current.parent / '.email-archive-publish'
+    try:
+        lock.mkdir()
+    except FileExistsError as exc:
+        raise FileExistsError(f'Publication lock already exists: {lock}. Confirm no build is active before removing it.') from exc
     try:
         if previous:
             # Compilation may have taken minutes. Recheck both the manifest
@@ -729,7 +433,10 @@ def publish_archive(staged: Path, current: Path, previous: ArchiveVersion | None
                 raise RuntimeError('The existing archive changed during generation. Re-run the update.')
             if previous.backup.exists() or previous.backup.is_symlink():
                 raise FileExistsError(f'Backup destination already exists: {previous.backup}')
-            current.rename(previous.backup)
+            try:
+                current.rename(previous.backup)
+            except PermissionError as exc:
+                raise PermissionError(f'Cannot rotate {current} to {previous.backup}. Close PDF viewers, Explorer previews and other handles; check directory permissions, then retry. Existing archive has not been moved by this operation.') from exc
         try:
             if current.exists() or current.is_symlink():
                 raise FileExistsError(f'Archive destination appeared during processing: {current}')

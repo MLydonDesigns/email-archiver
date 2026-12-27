@@ -24,7 +24,7 @@ def decide(row: MessageRow, rows: list[MessageRow], seg: MessageSegment, prior: 
                     matched_sequence=source['sequence'] if source else None,
                     matched_message_id=source['message_id'] if source else None,
                     locations={}, manual_override=None, normalizations=[], action='retain',
-                    candidate=True, verified=False, applied=False, rendered_pdf_checked=False)
+                    candidate=True, verified=False, applied=False)
     for key, path in (('html', row.get('display_body_path')), ('plain', row['body_path'])):
         part = getattr(seg, key)
         if part:
@@ -187,6 +187,7 @@ def evaluate_message_segments(row: MessageRow, rows: list[MessageRow], enabled: 
                 if part:
                     cuts[key].append((part.start, part.end))
     def retained(key):
+        """Project one decoded representation using exactly the approved cut ranges."""
         document = getattr(doc, key)
         return document.project(cuts[key], exclude=True) if document else None
     error = ''

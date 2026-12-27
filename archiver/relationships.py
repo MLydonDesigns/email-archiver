@@ -173,6 +173,7 @@ def attribution_matches(attribution: HistoricalAttribution | str, row: MessageRo
     if attribution.sender_address:
         return attribution.sender_address.casefold() == address.casefold()
     def ordered(value):
+        """Normalize recipient fields while retaining their order and address identity."""
         parts = folded(value).casefold().split(',')
         return ' '.join(x.strip() for x in reversed(parts)) if len(parts) == 2 else ' '.join(parts)
     return bool(name and attribution.sender_name and ordered(name) == ordered(attribution.sender_name))
@@ -225,8 +226,10 @@ def resolve_attribution(attr: HistoricalAttribution, candidates: list[MessageRow
     if attr.issue:
         return None, attr.issue
     def subject_matches(p):
+        """Require topic agreement when historical subject evidence is available."""
         return bool(attr.subject and p.get('subject') and topic(p['subject']) == topic(attr.subject))
     def time_matches(p):
+        """Require compatible historical dates before resolving an attribution."""
         return bool(attr.sent and possible_offsets(attr, p))
     sender_matches = [p for p in candidates if attribution_matches(attr, p)]
     matches = [p for p in sender_matches if (not attr.subject or subject_matches(p))
@@ -256,6 +259,7 @@ def attribution_difference(attr: HistoricalAttribution, row: MessageRow) -> str:
     by the original display name. Bcc is checked when explicitly represented.
     """
     def names(value):
+        """Normalize display-name evidence independently of email addresses."""
         parts = folded(value).casefold().strip('"').split(',')
         return ' '.join(p.strip() for p in reversed(parts)) if len(parts) == 2 else ' '.join(parts)
 

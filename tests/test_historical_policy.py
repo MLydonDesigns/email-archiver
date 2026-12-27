@@ -10,7 +10,7 @@ import pytest
 from archiver import config
 from archiver.historical_policy import authorized_offset, historical_recipients, benign_direction, benign_office_comments
 from archiver.workflow import build_archive
-from .helpers import chain, manifest
+from .helpers import retained_view, chain, manifest
 
 
 @pytest.mark.parametrize('wall,utc,offset,expected', [
@@ -26,6 +26,10 @@ def test_authorized_timezone_is_narrow(wall, utc, offset, expected):
     assert not authorized_offset(attr, {'date_utc': utc}, [offset], None)
     attr.timezone_explicit = True
     assert not authorized_offset(attr, {'date_utc': utc}, [offset], 'America/New_York')
+
+
+from importlib.util import find_spec
+pytestmark = pytest.mark.usefixtures("mechanical_rendering")
 
 
 def test_outlook_recipients_preserve_addresses_and_names():
@@ -58,18 +62,18 @@ def test_policy_and_timezone_validation(monkeypatch):
     monkeypatch.setattr(config, 'HISTORICAL_EQUIVALENCE_POLICY', 'legacy')
     monkeypatch.setattr(config, 'HISTORICAL_TIMEZONE', 'America/New_York')
     with pytest.raises(ValueError, match='requires outlook-v1'):
-        config.validate('both')
+        config.validate()
     monkeypatch.setattr(config, 'HISTORICAL_EQUIVALENCE_POLICY', 'outlook-v1')
     monkeypatch.setattr(config, 'HISTORICAL_TIMEZONE', 'Not/AZone')
     with pytest.raises(ValueError, match='Invalid HISTORICAL_TIMEZONE'):
-        config.validate('both')
+        config.validate()
 
 
 def test_policy_change_requires_existing_rebuild_authority(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'HISTORICAL_EQUIVALENCE_POLICY', 'legacy')
     monkeypatch.setattr(config, 'HISTORICAL_TIMEZONE', None)
     chain(tmp_path)
-    options = dict(mode='both', compile_pdfs=False, create_master_pdf=False)
+    options = {}
     archive = build_archive(tmp_path, **options)
     original = (archive / 'manifest.json').read_bytes()
     monkeypatch.setattr(config, 'HISTORICAL_EQUIVALENCE_POLICY', 'outlook-v1')

@@ -1,233 +1,95 @@
-# Email Archiver
+# Email Correspondence Archiver
 
-A Python utility for creating complete, verifiable archives of email correspondence from exported `.eml` files, with chronological PDF reading copies that intelligently omit redundant historical correspondence.
-
-The initial public software release is `v0.0.0`. Note to self: Archive schema version `8.0` and directory layout version `2` are independent of the software version. Future release notes will be published through GitHub Releases.
-
-## Features
-
-- Preserves original EML files, MIME payloads, attachments and inline resources.
-- Generates complete email records and condensed reading PDFs.
-- Identifies repeated correspondence through historical attribution and layered content comparison.
-- Retains modified, ambiguous or unverifiable quotations.
-- Assembles chronological correspondence volumes with indexes, bookmarks and page references.
-- Supports incremental updates with stable sequence identifiers.
-- Provides SHA-256 integrity verification, detailed audit records and reproducible converter snapshots.
-- Verifies replacement archives before publication and preserves previous versions.
+A local Python application that preserves original EML messages and their extracted attachments, and produces a single searchable, tagged chronological correspondence PDF. The PDF is a condensed reading copy; the original EML bytes remain authoritative. The application verifies source and attachment integrity, the projected message content, and the application of recorded historical omissions before publishing an archive.
 
 ## Installation
 
-Requires Python 3.10 or later.
-
-```sh
-python -m venv .venv
-```
-
-Activate the virtual environment:
+Use Python 3.10 or newer and an isolated virtual environment. The pinned Python dependencies, native Typst binding, five templates, and reviewed Liberation/DejaVu font resources are installed with the application. No separate typesetting program, system font installation, or network access during rendering is required.
 
 ```powershell
-# Windows PowerShell
-.venv\Scripts\Activate.ps1
-```
-
-```sh
-# Linux
-source .venv/bin/activate
-```
-
-Install the prepared application and its dependencies:
-
-```sh
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install .
+python -m pip check
 ```
 
-For developers applying the font-resource integration patch to an existing
-checkout, run `python tools/prepare_font_resources.py` once before installation.
-This fetches the pinned Liberation 2.1.5 and DejaVu 2.37 releases, checks their
-SHA-256 hashes, and prepares the selected font files, upstream notices and
-inventory lock. Review and include these resources in the source distribution.
-Released wheels include these resources; ordinary users do not run the tool.
-The renderer never downloads or installs fonts into the operating system.
+On Linux or macOS, activate with `source .venv/bin/activate`. This is a release candidate (0.1.0rc1); the full operating-system and Python-version matrix must pass before claiming cross-platform qualification.
 
-Select `RENDERER = "typst"` for the native integration candidate. Leave
-`TYPST_FONT_DIR = None` to use packaged resources. The legacy XeLaTeX renderer
-remains the default during qualification and requires a separate TeX installation
-when selected. Native Typst generation requires no TeX installation.
+## Build and verify
 
-## Usage
+From a source checkout, put exported `.eml` messages in `emails/` or supply their directory explicitly. Keep input files unchanged after archiving. Choose a new input folder for a collection that has an older archive contract.
 
-1. Create an `emails/` directory beside `email_archiver.py`.
-2. Place your exported `.eml` files inside it.
-3. Review the settings in `archiver/config.py`.
-4. Run:
-
-```sh
-python email_archiver.py
+```powershell
+email-archiver "C:\path\to\emails"
+email-archiver --verify "C:\path\to\emails\outputs"
 ```
 
-The archive is generated in `emails/outputs/` by default.
+Equivalent source-checkout commands use `python email_archiver.py` in place of `email-archiver`. From Python, use `archiver.workflow.build_archive(input_dir)` and `archiver.storage.verify_archive(archive_dir)`. Build returns the archive path; verification returns `True` or raises a diagnostic error. CLI failures return exit code 2.
 
-### Configuration
-
-All application settings are documented in [`archiver/config.py`](archiver/config.py).
-
-| Setting                    | Purpose                                          |
-| -------------------------- | ------------------------------------------------ |
-| `INPUT_DIR`                | Source email directory                           |
-| `OUTPUT_DIR`               | Archive destination                              |
-| `RECURSIVE`                | Discover emails in subdirectories                |
-| `MODE`                     | `both`, `individual` or `full`                   |
-| `COMPILE_PDFS`             | Enable PDF compilation                           |
-| `CREATE_MASTER_PDF`        | Generate a chronological correspondence volume   |
-| `OMIT_VERIFIED_QUOTES`     | Condense verified repeated correspondence        |
-| `SIGNATURE_IMAGE_MODE`     | `hide`, `list` or `render`                       |
-| `SEQUENCE_WIDTH`           | Number of digits in sequence identifiers         |
-| `REBUILD_UNCHANGED`        | Force archive regeneration                       |
-| `AUTHORIZE_CONFIG_REBUILD` | Authorize output-affecting configuration changes |
-| `VERIFY_EXISTING`          | Verify an existing archive without rebuilding    |
-
-Advanced settings control filenames, sender aliases, acronyms, date interpretation, manual quotation decisions and resource limits.
-
-### Private configuration
-
-Copy `local_config.example.json` to `local_config.json` to supply private sender aliases, additional acronyms, signature-image preferences and manual preservation or omission controls.
-
-Local configuration overrides the corresponding public defaults. Additional acronyms extend the existing acronym set.
-
-The file is excluded from Git tracking and should remain private.
-
-## Incremental updates
-
-To update an existing archive, add new EML files to the input directory and run the application again.
-
-The converter verifies the existing archive, identifies new correspondence, preserves established sequence identifiers and regenerates the archive in chronological order.
-
-- Unchanged collections are verified and left intact.
-- New correspondence is processed automatically.
-- Missing or modified original sources prevent updates.
-- Additional byte-identical exports are skipped during updates.
-- Conflicting Message-IDs are preserved and flagged.
-
-Genuine output-affecting configuration changes require explicit authorization through `AUTHORIZE_CONFIG_REBUILD`. Use `REBUILD_UNCHANGED` to force regeneration even when the collection has not changed. Restore these settings to `False` afterward.
-
-Replacement archives are generated and verified in staging before publication. Previous archives are retained as `outputs-0001`, `outputs-0002`, and so forth.
-
-Maintain an independent backup of important collections.
-
-## Archive structure
+The output contains only:
 
 ```text
 outputs/
-├── manifest.json
-├── Updated-YYYY-MM-DD_Sub-Example_FullCorrespondence.pdf
-├── 00 – Raw EML Files/
-├── 01 - Individual Emails/
-└── 02 - Archive Support/
-    ├── Complete Records/
-    ├── Attachments/
-    ├── LaTeX Sources/
-    ├── Volume_Index.tex
-    ├── Volume_Index.pdf
-    ├── Correspondence_Index.csv
-    ├── Correspondence_Audit.csv
-    └── Verification/
-        ├── Retained Bodies/
-        ├── Quotation_Decisions.json
-        ├── omitted_content.json
-        ├── Repetition_Audit.txt
-        ├── Processing_Log.txt
-        └── Converter and configuration snapshots
+  YYYY-MM-DD_ChainSubject_FullCorrespondence.pdf
+  00 – Raw EML Files/
+  01 - Attachments/
+  manifest.json
 ```
 
-Generated files depend on the selected rendering mode.
+The PDF name uses the latest valid source date in UTC and the normalized chain subject. The index uses physical page ranges, links and bookmarks. Unknown dates sort last; ambiguous collections use `MultipleSubjects`. The manifest records source identities, file hashes, recorded historical decisions and omission-range fingerprints, rendering resource identities and verification results. It contains private correspondence metadata and must be protected like the original mail.
 
-## Quotation handling
+## Updating a collection
 
-The converter identifies historical correspondence through message relationships, sender identity, timestamps, subjects and attribution fields.
+Add new EML files alongside the original inputs and repeat the build. Existing sequence IDs remain stable. Modified or missing previously archived inputs are rejected. Byte-identical new exports are skipped during updates. An unchanged collection with unchanged settings is verified and left untouched. A successful update rotates the verified predecessor into `outputs-0001`, `outputs-0002`, and so on. Failed generation retains a private `.archive-stage-*` directory with an incomplete manifest. It never intentionally publishes an incomplete archive.
 
-Equivalence analysis considers textual content, formatting, hyperlinks, inline resources and alternative MIME representations. Automatic omission requires sufficient evidence that the historical correspondence has already been preserved elsewhere in the collection.
+Configuration changes affecting documentary output require deliberate authorization:
 
-Modified quotations, conflicting attribution and uncertain presentation are retained. Manual omission controls are available for individually reviewed segments, subject to integrity and attribution safeguards.
-
-Complete records and original messages remain unaffected by reading-copy condensation.
-
-## Verification
-
-Verify an existing archive independently:
-
-```sh
-python -c "from email_archiver import verify_archive; verify_archive('emails/outputs')"
+```powershell
+email-archiver "C:\path\to\emails" --authorize-config-rebuild
 ```
 
-Verification checks file hashes, manifest consistency, source and attachment identities, omission records and PDF relationships where applicable.
+`--rebuild-unchanged` explicitly forces regeneration and also authorizes configuration changes. Review settings before using it. On Windows, close PDF viewers and Explorer preview panes if rotation is denied. Check permissions and retry; do not manually edit the manifest or rename its tracked files. A publication lock left by an interrupted process may require inspection after confirming no build is running.
 
-Independent documentary auditing also examines retained content, generated PDFs, formatting, links and master-volume consistency during archive creation.
+**Contract:** schema 9.0, layout 3, native renderer contract 4. Earlier archive contracts are deliberately unsupported. Preserve them separately and rebuild from original EML files in a new input directory. Use the original software checkpoint if their old verifier is needed.
 
-Review warnings are recorded in the audit files. Blocking integrity or documentary failures prevent publication.
+## Collection settings
 
-Hash verification establishes consistency against a manifest. Authenticity, authorship, delivery, chain of custody and PDF/A conformance require independent evidence.
+`archiver/config.py` documents the available settings and defaults. For a source checkout, optional `local_config.json` beside `email_archiver.py` is loaded at startup. Use `local_config.example.json` as a template for private sender aliases, acronyms, signature-image decisions, preservation overrides and historical settings. Do not commit private configuration. The library supports changing settings before calling `build_archive`; settings are process-global, so do not change them during a build or run concurrent builds with different settings in one process. Pass an explicit input directory when using an installed package outside the checkout.
 
-## Python API
+- `HISTORICAL_EQUIVALENCE_POLICY`: `legacy` (conservative default) or `outlook-v1` for reviewed Outlook formatting equivalence. These are historical interpretation policies, independent of the rendering system.
+- `HISTORICAL_TIMEZONE`: optional IANA zone for interpreting naive historical dates under `outlook-v1`; use only when the source collection justifies it.
+- `OMIT_VERIFIED_QUOTES`: controls redundant historical passages in the reading copy, never original EML bytes.
+- `SIGNATURE_IMAGE_MODE`: hide, list or render reviewed signature images. Substantive images remain subject to the ordinary documentary checks.
+- `PRESERVE_*`: overrides omission. Applied `MANUAL_OMIT_SEGMENTS` require a reviewer, ISO review date and reason in `MANUAL_OMIT_AUTHORIZATIONS`; blocking safeguards still apply.
+- `SEQUENCE_PATTERN` and `SEQUENCE_WIDTH`: initial sequence allocation rules. Subsequent builds preserve the recorded identities. For chronologically assigned IDs when exported filenames contain incidental numeric suffixes, choose a pattern that matches only intentional sequence labels.
+- `MASTER_SUBJECT_OVERRIDE`: explicit collection title, normalized into the master filename.
+- `TYPST_FONT_DIR`: optional reviewed font set with a matching lock. `None` selects packaged fonts. System-font discovery remains disabled.
 
-```python
-from pathlib import Path
-from email_archiver import build_archive, verify_archive
+Uncertain or modified historical passages are retained unless an explicitly authorized and permitted manual decision applies. Warnings indicate items requiring review; `completed_with_warnings` is a valid verified archive status. Mandatory source, rendering and integrity failures prevent publication. The verifier reuses archived interpretation settings; it verifies the recorded cuts against the source and master, and does not claim to independently prove every historical-equivalence eligibility decision.
 
-archive = build_archive(Path("emails"))
-verify_archive(archive)
-```
+## Development and distribution
 
-The supported interfaces are `build_archive()`, `verify_archive()`, direct script execution and documented configuration settings.
-
-## Development
-
-The application is organized into modules with distinct archival responsibilities:
-
-| Module             | Responsibility                                      |
-| ------------------ | --------------------------------------------------- |
-| `config.py`        | Application settings                                |
-| `workflow.py`      | Archive-generation workflow                         |
-| `storage.py`       | Filesystem operations, verification and publication |
-| `metadata.py`      | Dates, filenames and sequence identities            |
-| `mime.py`          | Message parsing and MIME preservation               |
-| `relationships.py` | Historical attribution                              |
-| `segments.py`      | Message segmentation                                |
-| `evidence.py`      | Quotation equivalence                               |
-| `decisions.py`     | Omission policy and retained content                |
-| `html.py`          | HTML and CSS interpretation                         |
-| `tex.py`           | LaTeX generation and compilation                    |
-| `render.py`        | Document rendering and PDF assembly                 |
-| `audit.py`         | Independent documentary checks                      |
-| `models.py`        | Shared data contracts                               |
-| `common.py`        | Shared utilities                                    |
-
-Run the automated tests:
-
-```sh
-python -m pip install -r requirements-dev.txt
+```powershell
+python -m pip install . -r requirements-dev.txt
 python -m pytest -q
 ```
 
-Tests use synthetic correspondence. Compiled PDF integration tests require XeLaTeX.
+Tests use synthetic correspondence. Mechanical publication tests replace the compiler and PDF auditor, while native tests exercise the actual compiler and semantic checks. The frozen synthetic bidi controls test physical PDF text reconstruction. Do not treat skipped native tests as a successful renderer qualification. If pytest's default temporary directory is inaccessible on Windows, choose a fresh dedicated `--basetemp` outside the repository.
 
-## Security and privacy
+The reviewed font resources are part of the application package, with their upstream licenses and SHA-256 inventory. `tools/prepare_font_resources.py` is a developer-only preparation tool for refreshing missing resources from pinned releases; ordinary package installations do not run it. Do not replace locked font files without explicitly reviewing the changed render behavior.
 
-Treat email content and attachments as untrusted. The converter does not retrieve remote resources and runs XeLaTeX with shell escape disabled.
+Prepare an offline wheelhouse on the intended OS, architecture and Python version:
 
-Never commit private correspondence, generated archives, local configuration or converter snapshots containing effective private settings.
+```powershell
+python tools/typst_wheelhouse.py prepare C:\path\to\new-wheelhouse
+python tools/typst_wheelhouse.py verify C:\path\to\new-wheelhouse
+python tools/typst_wheelhouse.py install C:\path\to\new-wheelhouse
+```
 
-Report security vulnerabilities through GitHub's private vulnerability reporting feature. Use synthetic examples when reporting issues.
+The last command requires an activated virtual environment; it installs the exact recorded local wheels without an index. Prepare separate wheelhouses for different targets. Normal rendering is local; HTML is treated as document data, not executable code, and remote resources are not fetched.
 
-## Contributing
+See [ARCHITECTURE.md](ARCHITECTURE.md) for responsibilities, verification boundaries and maintenance constraints. The PDF tagging checks are not formal PDF/UA or PDF/A certification. File fingerprints are integrity checks against the manifest, not a digital signature authenticating the collection or its origin.
 
-Bug reports, suggestions and pull requests are welcome. Changes should preserve archival integrity and include regression tests where appropriate.
+## License and contributions
 
-Contributions are licensed under AGPL-3.0-only. Please sign off commits using `git commit -s` in accordance with the [Developer Certificate of Origin](https://developercertificate.org/).
-
-## License
-
-Email Archiver is licensed under the GNU Affero General Public License v3.0 (`AGPL-3.0-only`). See [LICENSE](LICENSE).
-
-Third-party dependencies remain subject to their respective licenses. PyMuPDF is used under its AGPL licensing option.
-
-The application license does not govern the ownership or confidentiality of user-supplied correspondence, attachments or generated archival documents.
+Application source: AGPL-3.0-only; see [LICENSE](LICENSE). Packaged fonts retain their respective upstream redistribution licenses in `archiver/typst_rendering/font_resources`. Contributions should include tests for changed behavior and a Developer Certificate of Origin sign-off (`git commit -s`). Keep private mail, archive outputs, private settings and engineering review material out of commits.

@@ -82,6 +82,7 @@ def automatic_link_label(target: str, label: str) -> str | None:
             return label if unquote(p.path) == label else None
         if p.scheme == 'tel' and not p.netloc:
             def phone(s):
+                """Recognize formatting-only telephone differences without changing other digits."""
                 if re.fullmatch(r'\+?[\d ().-]+', s) and 7 <= len(re.sub(r'\D', '', s)) <= 15:
                     return re.sub(r'[ ().-]', '', s)
             if phone(label) and phone(label) == phone(unquote(p.path)):
@@ -421,12 +422,14 @@ class Evidence:
 
     @property
     def text(self) -> str:
+        """Expose the authored comparison text, preferring the structured HTML representation when available."""
         return self.rich.text if self.rich else folded(self.plain or '')
 
 
 def evidence(row: MessageRow, doc: Interpretation, segment: MessageSegment | None=None) -> Evidence:
     """Extract either the authored prefix or a quoted body without its attribution."""
     def limits(kind, source):
+        """Select the half-open region for an authored body or one historical segment."""
         if segment:
             part = getattr(segment, kind)
             return part.body, part.end
@@ -466,11 +469,13 @@ def compare_evidence(q: Evidence, ref: Evidence) -> tuple[dict[str, LayerCheck],
     checks = {}
     changes = {'NFC, line endings and presentation whitespace'}
     def check(layer, ok, detail=''):
+        """Record a separate equivalence finding rather than collapsing distinct evidence layers."""
         checks[layer] = {'result': 'UNCERTAIN' if ok is None else 'EQUIVALENT' if ok else 'MODIFIED',
                          'reason': detail or ('matches' if ok else 'differs')}
     check('visible_text', q.text == ref.text if q.text and ref.text else None)
     for key, categories in [('punctuation', 'P'), ('numbers_and_symbols', 'NS'), ('case_sensitive_letters', 'L')]:
         def select(text):
+            """Select source text used for conservative alternate-body reconciliation."""
             return ''.join(c for c in text if unicodedata.category(c)[0] in categories)
         check(key, select(q.text) == select(ref.text))
     for part, label in ((q, 'quotation'), (ref, 'reference')):
@@ -492,6 +497,7 @@ def compare_evidence(q: Evidence, ref: Evidence) -> tuple[dict[str, LayerCheck],
         changes.update(left.transformations)
         if q.plain is not None and ref.plain is not None:
             def columns(value):
+                """Recognize supported column alignment changes conservatively."""
                 return [line for line in value.splitlines() if re.search(r'\t|\d {2,}[-+$\d]', line)]
             check('plain_columns', columns(q.plain) == columns(ref.plain))
         if left.structured or right.structured:

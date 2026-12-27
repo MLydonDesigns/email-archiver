@@ -15,16 +15,18 @@ import shutil
 import subprocess
 import sys
 
-REQUIREMENTS = ('requirements.txt', 'requirements-typst.txt')
+REQUIREMENTS = ('requirements.txt',)
 LOCK = 'wheelhouse-lock.json'
 
 
 def target() -> dict[str, object]:
+    """Describe the Python and OS target for which binary wheels were downloaded."""
     return {'implementation': platform.python_implementation(), 'python': list(sys.version_info[:2]),
             'system': platform.system(), 'machine': platform.machine()}
 
 
 def hashes(directory: Path) -> dict[str, str]:
+    """Inventory regular wheelhouse members without following external links."""
     files = {}
     for path in sorted(directory.iterdir()):
         if path.name == LOCK:
@@ -36,11 +38,12 @@ def hashes(directory: Path) -> dict[str, str]:
         with path.open('rb') as stream:
             files[path.name] = _hash(stream)
     if not set(REQUIREMENTS).issubset(files) or not any(n.endswith('.whl') for n in files):
-        raise ValueError('Wheelhouse requires both requirements files and at least one wheel')
+        raise ValueError('Wheelhouse requires the runtime requirements file and at least one wheel')
     return files
 
 
 def _hash(stream) -> str:
+    """Fingerprint an open file in bounded chunks."""
     checksum = hashlib.sha256()
     for chunk in iter(lambda: stream.read(1024 * 1024), b''):
         checksum.update(chunk)
@@ -48,6 +51,7 @@ def _hash(stream) -> str:
 
 
 def prepare(directory: Path, repo: Path) -> None:
+    """Download target-compatible dependencies and build the application wheel in a new directory."""
     directory = directory.absolute()
     if directory.resolve() != directory:
         raise ValueError('Wheelhouse path must not traverse links')
@@ -59,13 +63,14 @@ def prepare(directory: Path, repo: Path) -> None:
     for name in REQUIREMENTS:
         shutil.copyfile(repo / name, directory / name)
     subprocess.run([sys.executable, '-m', 'pip', 'download', '--only-binary=:all:', '--dest', str(directory),
-                    '-r', str(directory / 'requirements-typst.txt')], check=True)
+                    '-r', str(directory / 'requirements.txt')], check=True)
     subprocess.run([sys.executable, '-m', 'pip', 'wheel', '--no-deps', '--wheel-dir', str(directory),
                     str(repo)], check=True)
     (directory / LOCK).write_text(json.dumps({'version': 1, 'target': target(), 'files': hashes(directory)}, indent=2), encoding='utf-8')
 
 
 def verify(directory: Path) -> None:
+    """Check target compatibility and exact artifact hashes before offline installation."""
     directory = directory.absolute()
     lock_path = directory / LOCK
     if directory.resolve() != directory or not lock_path.is_file() or lock_path.is_symlink():
@@ -76,6 +81,7 @@ def verify(directory: Path) -> None:
 
 
 def install(directory: Path) -> None:
+    """Install only locked local wheels into an activated virtual environment."""
     directory = directory.absolute()
     verify(directory)
     if sys.prefix == sys.base_prefix:
@@ -89,6 +95,7 @@ def install(directory: Path) -> None:
 
 
 def main() -> None:
+    """Dispatch the explicit prepare, verify or offline install operations."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=('prepare', 'verify', 'install'))
     parser.add_argument('directory', type=Path)

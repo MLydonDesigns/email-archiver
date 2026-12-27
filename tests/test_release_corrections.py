@@ -13,9 +13,14 @@ import pymupdf
 import pytest
 from PIL import Image
 
-import email_archiver as archive
-from archiver import audit, config, storage, workflow
-from .helpers import build, chain, decision, manifest, message
+from archiver import config
+from archiver import review, config, storage, workflow
+from .helpers import retained_view, build, chain, decision, manifest, message
+
+from archiver.storage import verify_archive
+from archiver.common import sha
+from importlib.util import find_spec
+pytestmark = pytest.mark.usefixtures("mechanical_rendering")
 
 
 def rewrite_message(path: Path, *, headers=None, html=None):
@@ -46,64 +51,36 @@ def test_unsupported_schema_and_layout(tmp_path, schema, layout):
     rewrite_manifest(tmp_path, {'schema_version': schema, 'layout_version': layout,
                                 'status': 'complete', 'files': [], 'messages': []})
     with pytest.raises(RuntimeError, match='Unsupported'):
-        archive.verify_archive(tmp_path)
+        verify_archive(tmp_path)
 
 
 @pytest.mark.parametrize('defect,expected', [
-    ('empty', 'non-empty message inventory'), ('decisions', 'Quotation decision records disagree'),
-    ('omissions', 'Applied omission records disagree'), ('summary', 'Manifest omission summary'),
-    ('audit', 'Inconsistent correspondence index or audit'), ('missing', 'Missing required artifact'),
-    ('collision', 'Unsafe or duplicate path'), ('invalid_sequence', 'Invalid source sequence'),
-    ('missing_log', 'Missing required artifact'), ('unsafe_source', 'Unsafe source-relative path'),
-    ('invalid_master_setting', 'Invalid master rendering setting'),
+    ('empty', 'non-empty message inventory'), ('summary', 'historical decision counts'),
+    ('missing', 'Missing or modified'), ('collision', 'Unsafe or duplicate path'),
+    ('invalid_sequence', 'Invalid source sequence'), ('unsafe_source', 'Unsafe source path'),
+    ('invalid_setting', 'Effective configuration disagrees'),
 ])
 def test_semantic_manifest_tampering(tmp_path, defect, expected):
     chain(tmp_path)
     root = build(tmp_path)
     data = manifest(root)
-    support = root / config.SUPPORT_DIR
-    verification = support / 'Verification'
     if defect == 'empty':
         data['messages'] = []
-    elif defect == 'decisions':
-        path = verification / 'Quotation_Decisions.json'
-        value = json.loads(path.read_text())
-        value['decisions'][0]['applied'] = False
-        storage.write_json(path, value)
-    elif defect == 'omissions':
-        storage.write_json(verification / 'omitted_content.json', {'version': '8.0', 'omissions': []})
     elif defect == 'summary':
-        data['messages'][1]['omitted_quote'] = False
-    elif defect == 'audit':
-        path = support / 'Correspondence_Audit.csv'
-        with path.open(encoding='utf-8-sig', newline='') as stream:
-            rows = list(csv.DictReader(stream))
-        rows[1]['Omitted Segments'] = '0'
-        with path.open('w', encoding='utf-8-sig', newline='') as stream:
-            writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
-            writer.writeheader()
-            writer.writerows(rows)
+        data['omission_count'] += 1
     elif defect == 'missing':
-        (verification / 'Quotation_Decisions.json').unlink()
+        (root / data['master_pdf_path']).unlink()
     elif defect == 'collision':
-        # A portable inventory cannot contain distinct casefold-identical paths.
         data['files'].append(dict(data['files'][0], path=data['files'][0]['path'].upper()))
-        rewrite_manifest(root, data)
-        with pytest.raises(RuntimeError, match=expected):
-            archive.verify_archive(root)
-        return
     elif defect == 'invalid_sequence':
         data['messages'][0]['sequence'] = '1.0'
-    elif defect == 'missing_log':
-        (verification / 'Processing_Log.txt').unlink()
     elif defect == 'unsafe_source':
         data['messages'][0]['source_relative_path'] = '../one.eml'
-    elif defect == 'invalid_master_setting':
-        data['settings']['create_master_pdf'] = 'false'
-    reseal(root, data)
+    elif defect == 'invalid_setting':
+        data['effective_config']['RENDERER'] = 'invalid'
+    rewrite_manifest(root, data)
     with pytest.raises(RuntimeError, match=expected):
-        archive.verify_archive(root)
-
+        verify_archive(root)
 
 @pytest.mark.parametrize('attributes', [
     'hidden', 'style="font-size:0"', 'style="font-size:1pt"', 'style="display:none"',
@@ -120,12 +97,11 @@ def test_visibility_changes_cannot_authorize_omission(tmp_path, attributes):
     result = decision(root)
     assert not result['verified'] and not result['applied']
     row = manifest(root)['messages'][1]
-    assert 'Original statement.' in (root / row['retained_html_path']).read_text()
-    assert 'Original statement.' in (root / row['individual_tex_path']).read_text()
+    assert 'Original statement.' in retained_view(root, row, 'html')
     assert any('Unsupported' in w or 'Uncertain' in w for w in row['warnings'])
     # Manual policy cannot bypass attribution or mapping safeguards. Ordinary
     # unsupported presentation is reviewable, but still cannot auto-omit.
-    assert archive.verify_archive(root)
+    assert verify_archive(root)
 
 
 def test_ordinary_html_equivalence_still_works(tmp_path):
@@ -161,7 +137,7 @@ def test_historical_attribution_fields(tmp_path, field, value, retained):
     result = decision(root)
     assert result['matched_sequence'] == '00'
     assert result['applied'] is not retained
-    assert ('Original statement.' in (root / manifest(root)['messages'][1]['retained_plain_path']).read_text()) is retained
+    assert ('Original statement.' in retained_view(root, manifest(root)['messages'][1])) is retained
 
 
 def test_recipient_display_name_does_not_rescue_changed_address(tmp_path):
@@ -198,11 +174,11 @@ def test_manual_authorization_metadata(tmp_path, monkeypatch):
     result = decision(root)
     assert result['applied'] and not result['verified']
     assert result['manual_authorization'] == authorization
-    assert result['outcome'] == 'MODIFIED' and result['removed_content']
+    assert result['outcome'] == 'MODIFIED' and result['removed_content_sha256_utf8']
 
 
 @pytest.mark.parametrize('new_sources', [False, True])
-@pytest.mark.parametrize('change', ['mode', 'signature', 'alias', 'compile'])
+@pytest.mark.parametrize('change', ['title', 'signature', 'alias', 'omit'])
 def test_effective_configuration_requires_authorization(tmp_path, monkeypatch, new_sources, change):
     message(tmp_path / 'one.eml')
     root = build(tmp_path)
@@ -210,22 +186,21 @@ def test_effective_configuration_requires_authorization(tmp_path, monkeypatch, n
     if new_sources:
         message(tmp_path / 'two.eml', identifier='second', day=2)
     options = {}
-    if change == 'mode':
-        options['mode'] = 'full'
+    if change == 'title':
+        monkeypatch.setattr(config, 'MASTER_SUBJECT_OVERRIDE', 'New title')
     elif change == 'signature':
         monkeypatch.setattr(config, 'SIGNATURE_IMAGE_MODE', 'hide')
     elif change == 'alias':
         monkeypatch.setattr(config, 'SENDER_ALIASES', {'alice@example.test': 'Alias'})
     else:
-        options['compile_pdfs'] = True
+        options['omit_verified_quotes'] = False
     with pytest.raises(ValueError, match='REBUILD_UNCHANGED=True'):
         build(tmp_path, **options)
     assert (root / 'manifest.json').read_bytes() == before
     assert not list(tmp_path.glob('outputs-*'))
-    if change != 'compile':
-        assert build(tmp_path, rebuild_unchanged=True, **options) == root
-        assert (tmp_path / 'outputs-0001' / 'manifest.json').read_bytes() == before
-        assert next(r for r in manifest(root)['messages'] if r['filename'] == 'one.eml')['sequence'] == '00'
+    assert build(tmp_path, rebuild_unchanged=True, **options) == root
+    assert (tmp_path / 'outputs-0001' / 'manifest.json').read_bytes() == before
+    assert next(r for r in manifest(root)['messages'] if r['filename'] == 'one.eml')['sequence'] == '00'
 
 
 def test_progress_change_is_not_semantic(tmp_path, monkeypatch):
@@ -252,15 +227,15 @@ def test_new_source_during_generation_blocks_publication(tmp_path, monkeypatch):
     root = build(tmp_path)
     before = (root / 'manifest.json').read_bytes()
     message(tmp_path / 'two.eml', day=2, identifier='second')
-    real = workflow._assemble_and_audit
-    def arrive(*args):
-        real(*args)
+    real = workflow.prepare_documents
+    def arrive(*args, **kwargs):
+        real(*args, **kwargs)
         message(tmp_path / 'three.eml', day=3, identifier='third')
-    monkeypatch.setattr(workflow, '_assemble_and_audit', arrive)
+    monkeypatch.setattr(workflow, 'prepare_documents', arrive)
     with pytest.raises(RuntimeError, match='Source inventory changed'):
         build(tmp_path)
     assert (root / 'manifest.json').read_bytes() == before
-    assert manifest(next(tmp_path.glob('.v8-*')))['status'] == 'incomplete'
+    assert manifest(next(tmp_path.glob('.archive-stage-*')))['status'] == 'incomplete'
 
 
 def test_audit_blocks_corrupted_retained_body(tmp_path, monkeypatch):
@@ -268,43 +243,45 @@ def test_audit_blocks_corrupted_retained_body(tmp_path, monkeypatch):
     root = build(tmp_path)
     before = (root / 'manifest.json').read_bytes()
     message(tmp_path / 'two.eml', day=2, identifier='second')
-    real = workflow.write_individual
-    def corrupt(root, row, *args):
-        real(root, row, *args)
-        (root / row['retained_plain_path']).write_text('Corrupted body')
-    monkeypatch.setattr(workflow, 'write_individual', corrupt)
-    with pytest.raises(RuntimeError, match='Publication blocked by documentary audit'):
+    real = workflow.prepare_documents
+    def corrupt(root, rows, **kwargs):
+        real(root, rows, **kwargs)
+        (root / rows[0]['_retained_plain_path']).write_text('Corrupted body')
+    monkeypatch.setattr(workflow, 'prepare_documents', corrupt)
+    with pytest.raises(RuntimeError, match='Source cut reconstruction failed|fingerprint differs'):
         build(tmp_path)
     assert (root / 'manifest.json').read_bytes() == before
-    assert manifest(next(tmp_path.glob('.v8-*')))['status'] == 'incomplete'
+    assert manifest(next(tmp_path.glob('.archive-stage-*')))['status'] == 'incomplete'
 
 
 @pytest.mark.parametrize('left,right', [('$1.50', '$150'), ('a-b', 'ab'), ('A', 'a'), ('1+2', '12'), ('not able', 'notable')])
 def test_audit_preserves_meaningful_symbols(left, right):
-    assert audit.audit_text(left) != audit.audit_text(right)
+    assert review.audit_text(left) != review.audit_text(right)
 
 
 def test_audit_normalizes_only_documented_layout_artifacts():
-    assert audit.audit_text('ﬁrst\n line') == audit.audit_text('first line')
+    assert review.audit_text('ﬁrst\n line') == review.audit_text('first line')
 
 
-@pytest.mark.skipif(not shutil.which('xelatex'), reason='XeLaTeX unavailable')
+@pytest.mark.native
+@pytest.mark.skipif(find_spec('typst') is None, reason='native Typst unavailable')
 @pytest.mark.parametrize('html', [False, True])
 def test_compiled_numbered_labels(tmp_path, html):
     original = message(tmp_path / 'one.eml', body='3. Third item\n5. Fifth item')
     if html:
         rewrite_message(original, html='<ol start="3"><li>Third item</li><li value="5">Fifth item</li></ol>'
                         '<ol reversed type="I"><li>Second</li><li>First</li></ol>')
-    root = build(tmp_path, mode='individual', compile_pdfs=True)
+    root = build(tmp_path)
     row = manifest(root)['messages'][0]
-    with pymupdf.open(root / row['individual_pdf_path']) as pdf:
+    with pymupdf.open(root / manifest(root)['master_pdf_path']) as pdf:
         text = ' '.join(' '.join(p.get_text().split()) for p in pdf)
     assert '3. Third item' in text and '5. Fifth item' in text
     if html:
         assert 'II. Second' in text and 'I. First' in text
 
 
-@pytest.mark.skipif(not shutil.which('xelatex'), reason='XeLaTeX unavailable')
+@pytest.mark.native
+@pytest.mark.skipif(find_spec('typst') is None, reason='native Typst unavailable')
 @pytest.mark.parametrize('mode', ['hide', 'list', 'render'])
 def test_compiled_signature_modes(tmp_path, monkeypatch, mode):
     path = message(tmp_path / 'one.eml')
@@ -322,38 +299,33 @@ def test_compiled_signature_modes(tmp_path, monkeypatch, mode):
     msg.add_attachment(b'genuine attachment', maintype='application', subtype='octet-stream', filename='genuine.bin')
     path.write_bytes(msg.as_bytes())
     monkeypatch.setattr(config, 'SIGNATURE_IMAGE_MODE', mode)
-    monkeypatch.setattr(config, 'SIGNATURE_IMAGE_SHA256', {archive.sha(signature)})
-    root = build(tmp_path, mode='individual', compile_pdfs=True)
+    monkeypatch.setattr(config, 'SIGNATURE_IMAGE_SHA256', {sha(signature)})
+    root = build(tmp_path)
     row = manifest(root)['messages'][0]
     assert { (root / a['archive_path']).read_bytes() for a in row['attachments'] } == {signature, substantive, b'genuine attachment'}
-    with pymupdf.open(root / row['individual_pdf_path']) as pdf:
+    with pymupdf.open(root / manifest(root)['master_pdf_path']) as pdf:
         text = ' '.join(' '.join(p.get_text().split()) for p in pdf)
         images = sum(len(p.get_images()) for p in pdf)
-    assert (images > 0) == (mode == 'render')
+    # Substantive figures must render in every signature policy. Check actual
+    # placements rather than counting resources shared across pages.
+    from archiver.typst_rendering.tag_audit import audit_tags
+    tags = audit_tags(root / manifest(root)['master_pdf_path'])
+    assert images >= 1
+    assert ('Synthetic logo' in tags['figure_alt_texts']) == (mode == 'render')
+    assert 'Substantive chart' in tags['figure_alt_texts']
     assert ('[Image: Synthetic logo]' in text) == (mode == 'list')
-    assert 'Substantive chart' in text and 'genuine.bin' in text
-    assert archive.verify_archive(root)
+    assert 'genuine.bin' in text
+    assert verify_archive(root)
 
 
-@pytest.mark.skipif(not shutil.which('xelatex'), reason='XeLaTeX unavailable')
 def test_falsified_actual_pdf_page_count(tmp_path):
     message(tmp_path / 'one.eml')
-    root = build(tmp_path, mode='individual', compile_pdfs=True, create_master_pdf=False)
+    root = build(tmp_path)
     data = manifest(root)
-    row = data['messages'][0]
-    row['individual_pages'] += 1
-    path = root / config.SUPPORT_DIR / 'Correspondence_Index.csv'
-    with path.open(encoding='utf-8-sig', newline='') as stream:
-        rows = list(csv.DictReader(stream))
-    rows[0]['individual_pages'] = str(row['individual_pages'])
-    with path.open('w', encoding='utf-8-sig', newline='') as stream:
-        writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
-        writer.writeheader()
-        writer.writerows(rows)
-    reseal(root, data)
-    with pytest.raises(RuntimeError, match='Actual PDF page count mismatch'):
-        archive.verify_archive(root)
-
+    data['renderer_artifacts']['master_pages'] += 1
+    rewrite_manifest(root, data)
+    with pytest.raises(RuntimeError, match='Native master page count disagrees'):
+        verify_archive(root)
 
 @pytest.mark.parametrize('secondary', ['rollback', 'lock'])
 def test_secondary_publication_failure_preserves_primary(tmp_path, monkeypatch, capsys, secondary):
@@ -363,13 +335,13 @@ def test_secondary_publication_failure_preserves_primary(tmp_path, monkeypatch, 
     message(tmp_path / 'two.eml', day=2, identifier='second')
     rename, rmdir = Path.rename, Path.rmdir
     def broken_rename(self, target):
-        if self.name.startswith('.v8-') and Path(target) == root:
+        if self.name.startswith('.archive-stage-') and Path(target) == root:
             raise OSError('primary promotion failure')
         if secondary == 'rollback' and self.name.startswith('outputs-') and Path(target) == root:
             raise OSError('secondary restore failure')
         return rename(self, target)
     def broken_rmdir(self):
-        if secondary == 'lock' and self.name == '.email-archive-v8-publish':
+        if secondary == 'lock' and self.name == '.email-archive-publish':
             raise OSError('secondary lock failure')
         return rmdir(self)
     monkeypatch.setattr(Path, 'rename', broken_rename)
@@ -386,7 +358,7 @@ def test_stale_lock_prevents_publication(tmp_path):
     root = build(tmp_path)
     before = (root / 'manifest.json').read_bytes()
     message(tmp_path / 'two.eml', day=2, identifier='second')
-    (tmp_path / '.email-archive-v8-publish').mkdir()
+    (tmp_path / '.email-archive-publish').mkdir()
     with pytest.raises(FileExistsError):
         build(tmp_path)
     assert (root / 'manifest.json').read_bytes() == before
@@ -399,7 +371,7 @@ def test_special_member_rejected(tmp_path):
     root = build(tmp_path)
     os.mkfifo(root / 'unexpected')
     with pytest.raises(RuntimeError, match='non-regular'):
-        archive.verify_archive(root)
+        verify_archive(root)
 
 
 def test_private_configuration_validation(tmp_path):
@@ -429,11 +401,11 @@ def test_changed_duplicate_export_blocks_update(tmp_path, monkeypatch):
     duplicate = tmp_path / 'duplicate.eml'
     shutil.copyfile(original, duplicate)
     message(tmp_path / 'two.eml', day=2, identifier='second')
-    assemble = workflow._assemble_and_audit
-    def mutate(*args):
-        assemble(*args)
+    assemble = workflow.prepare_documents
+    def mutate(*args, **kwargs):
+        assemble(*args, **kwargs)
         message(duplicate, day=3, identifier='third')
-    monkeypatch.setattr(workflow, '_assemble_and_audit', mutate)
+    monkeypatch.setattr(workflow, 'prepare_documents', mutate)
     with pytest.raises(RuntimeError, match='Source changed during generation'):
         build(tmp_path)
     assert (root / 'manifest.json').read_bytes() == before

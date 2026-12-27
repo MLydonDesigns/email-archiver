@@ -11,15 +11,18 @@ SKIP={'script','style','head','iframe','object','embed','template','noscript','m
 
 def normalized(s):
     # Ignore HTML layout whitespace, not meaningful punctuation/case/numbers.
+    """Normalize HTML layout whitespace without erasing punctuation, case or numbers."""
     return re.sub(r'\s+','',unicodedata.normalize('NFC',str(s)).replace('\u200b',''))
 
 def dom_text(t,stop_lists=False):
+    """Traverse source DOM text in order, excluding explicitly non-body elements."""
     if isinstance(t,(Comment,Doctype,Declaration,ProcessingInstruction)):return ''
     if isinstance(t,NavigableString):return str(t)
     if not isinstance(t,Tag) or t.name in SKIP or (stop_lists and t.name in ('ul','ol')):return ''
     return ''.join(dom_text(c,stop_lists) for c in t.children)
 
 def model_text(seq,stop_lists=False):
+    """Traverse projected text while ignoring added resource and review placeholders."""
     result=[]
     for n in seq:
         k=n['kind']
@@ -38,6 +41,7 @@ def dom_lists(root):
     """
     events=[];ambiguous=0
     def visit(t,depth=0,parent=''):
+        """Walk the nested tree while retaining list depth and enclosing item identity."""
         nonlocal ambiguous
         if not isinstance(t,Tag) or t.name in SKIP:return
         if t.name in ('ul','ol'):
@@ -59,8 +63,10 @@ def dom_lists(root):
     visit(root);return events,ambiguous
 
 def model_lists(seq):
+    """Recover projected list depth and parent associations for independent comparison."""
     events=[]
     def visit(nodes,depth=0,parent=''):
+        """Walk the nested tree while retaining list depth and enclosing item identity."""
         for n in nodes:
             if n['kind']=='list':
                 d=depth+n.get('indent_extra',0)
@@ -72,6 +78,7 @@ def model_lists(seq):
     visit(seq);return events
 
 def source_checks(raw,nodes):
+    """Compare independent DOM text order, links and list associations against the projection."""
     root=BeautifulSoup(raw,'html.parser')
     expected=normalized(dom_text(root));actual=normalized(model_text(nodes))
     # Image and unsupported-link placeholders introduce text legitimately. Require
@@ -95,6 +102,7 @@ def source_checks(raw,nodes):
     if not addition:ordered=ordered and expected==actual
     from urllib.parse import urlsplit
     def allowed(value):
+        """Recognize safe active link destinations independently of the projection implementation."""
         value=str(value).strip()
         if not value or any(ord(c)<33 or ord(c)==127 for c in value):return None
         try:

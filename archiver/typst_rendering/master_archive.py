@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .lineage import archive_path, digest, json_digest
+from .lineage import archive_path, json_digest
 from .master_naming import chain_subject, master_name
 from .source_reconstruction import rehydrate
 
@@ -16,7 +16,7 @@ def verify_master_archive(root: Path, manifest: dict, inventory: dict) -> None:
     from .native_master import check_native_master
     from .omission_certificate import certify_master
     from .pdf_audit import passed
-    from .pipeline import _prepare, _tag_checks
+    from .pipeline import prepare_collection, _tag_checks
     import pymupdf
 
     contract = manifest['renderer_artifacts']
@@ -36,7 +36,7 @@ def verify_master_archive(root: Path, manifest: dict, inventory: dict) -> None:
     if (env['typst'] != QUALIFIED_BINDING or env['pdf_tags'] != 'required' or env['font_policy'] != 'explicit directories'
         or not font_files or len(font_files) != len(env['fonts'])
         or json_digest(font_files) != contract['font_fingerprint'] or contract['font_fingerprint'] != manifest['settings']['typst_font_fingerprint']
-        or set(templates) != {'style.typ', 'content.typ', 'record.typ', 'document.typ', 'index-body.typ', 'index.typ', 'master.typ'}
+        or set(templates) != {'style.typ', 'content.typ', 'record.typ', 'index-body.typ', 'master.typ'}
         or json_digest({'typst': env['typst'], 'templates': templates}) != contract['template_fingerprint']
         or contract['template_fingerprint'] != manifest['settings']['typst_template_fingerprint']):
         raise ValueError('Uncontrolled native rendering environment')
@@ -46,7 +46,7 @@ def verify_master_archive(root: Path, manifest: dict, inventory: dict) -> None:
         or effective['TYPST_FONT_FINGERPRINT'] != contract['font_fingerprint']
         or effective['TYPST_TEMPLATE_FINGERPRINT'] != contract['template_fingerprint']):
         raise ValueError('Effective configuration disagrees with rendering contract')
-    # Contract 3 records these values. Missing/invalid settings must not
+    # The manifest records these values. Missing/invalid settings must not
     # silently fall back to the verifier's live configuration.
     if (effective.get('HISTORICAL_EQUIVALENCE_POLICY') not in ('legacy', 'outlook-v1')
             or effective['HISTORICAL_EQUIVALENCE_POLICY'] != manifest['settings']['historical_equivalence_policy']
@@ -59,9 +59,8 @@ def verify_master_archive(root: Path, manifest: dict, inventory: dict) -> None:
         reconstructed = scratch / 'source'; reconstructed.mkdir()
         work = scratch / 'projection'; work.mkdir()
         prepared = rehydrate(root, reconstructed, manifest)
-        collection = _prepare(reconstructed, work, prepared, digest((root / 'manifest.json').read_bytes()), master_only=True)
-        fingerprint = json_digest({item['name']: json_digest(item['document']) for item in collection.documents})
-        if fingerprint != contract['projection_sha256']:
+        collection = prepare_collection(reconstructed, work, prepared['messages'], prepared['effective_config'], prepared['omission_count'])
+        if collection.projection_fingerprint != contract['projection_sha256']:
             raise ValueError('Native source projection fingerprint disagrees')
         ranges = [{'sequence': r['sequence'], 'subject': r['subject'], 'sender': r['from'] or '(not supplied)',
                    'date': r['date_original'] or '(not supplied)', 'start': r['volume_start_page'], 'end': r['volume_end_page']} for r in rows]

@@ -9,6 +9,7 @@ WHITESPACE=' \t\r\n\xa0\u200b'
 PROTECTED_STYLES={'background','underline','strike','script','mono','direction'}
 
 def blank_layout(n):
+    """Distinguish removable whitespace scaffolding from meaningful protected layout."""
     kind=n['kind']
     if kind=='text': return not n['value'].strip(WHITESPACE)
     if kind=='break': return True
@@ -25,6 +26,7 @@ def compact_html_spacing(doc):
     """
     stats=Counter()
     def visit(seq, protected=False):
+        """Normalize children recursively while preserving protected styling and containers."""
         out=[]
         has_content=any(not blank_layout(n) for n in seq)
         for item in seq:
@@ -60,9 +62,13 @@ def compose_document(doc):
     # ISO dates, and email addresses. Leave surrounding prose/punctuation alone.
     islands=re.compile(r'\$\d+(?:[.,]\d+)*(?:\s*(?:≠|≤|≥|=|<|>)\s*\$?\d+(?:[.,]\d+)*)?|\b\d{4}-\d{2}-\d{2}\b|[A-Za-z0-9._+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}')
     def value(n):
+        """Collect descendant text for identifying mixed-direction paragraphs."""
         return n.get('value','')+''.join(value(c) for c in n.get('children',[]))
-    def has_rtl(seq):return any(unicodedata.bidirectional(c) in ('R','AL') for n in seq for c in value(n))
+    def has_rtl(seq):
+        """Detect strong RTL text before applying bounded LTR isolation."""
+        return any(unicodedata.bidirectional(c) in ('R','AL') for n in seq for c in value(n))
     def visit(seq,protected=False,mixed=False):
+        """Normalize children recursively while preserving protected styling and containers."""
         out=[]
         for original in seq:
             n=deepcopy(original);k=n['kind']

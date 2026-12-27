@@ -9,6 +9,7 @@ from .image_layout import image_occurrences
 
 
 def image_key(path):
+    """Fingerprint decoded RGB samples and dimensions for occurrence matching."""
     with Image.open(path) as im:
         return im.width,im.height,hashlib.md5(im.convert('RGB').tobytes()).hexdigest()
 
@@ -33,6 +34,7 @@ def image_geometry(pdf, doc, assets):
             uris={l['uri'] for l in links if l.get('uri') and rect.get_area()>0 and (rect & pymupdf.Rect(l['from'])).get_area()>=.5*rect.get_area()}
             actual[(i['width'],i['height'],i['digest'].hex())].append((rect,uris,page.number))
     def geometry_ok(p,r):
+        """Require image aspect ratio and size to fit the source-derived bounds."""
         if not p: return True  # legacy control models have no geometry contract
         w,h=p['width_pt'],p['height_pt'];tol=1.0
         if min(r.width,r.height,w,h)<=0: return False
@@ -43,6 +45,7 @@ def image_geometry(pdf, doc, assets):
     # Bipartite matching within identical-image groups: prevent reuse of one
     # annotation/image to satisfy two source occurrences. No factorial search.
     def matched(es,vs,check):
+        """Find a one-to-one match without reusing PDF image instances."""
         if len(es)!=len(vs): return False
         if len(es)>2000: return False
         choices=[[j for j,v in enumerate(vs) if check(e,v)] for e in es]
@@ -71,6 +74,7 @@ def image_geometry(pdf, doc, assets):
     geom=groups and all(matched(es,actual[k],lambda e,v:geometry_ok(e[0],v[0])) for k,es in expected.items())
     link=groups and all(matched(es,actual[k],lambda e,v:geometry_ok(e[0],v[0]) and (not v[1] if e[1] is None else e[1] in v[1])) for k,es in expected.items())
     def label_ok(e,v):
+        """Check physical icon/label adjacency and link coverage on the same page."""
         p,url=e;rect,uris,page_no=v
         if not p or not p.get('short_link_label') or not url:return True
         for label in pdf[page_no].search_for(p['short_link_label']):
@@ -93,23 +97,3 @@ def image_geometry(pdf, doc, assets):
     return {'image_source_geometry':{'pass':geom,'expected_occurrences':count,'inline_occurrences':sum(bool(p and p['mode']=='inline') for es in expected.values() for p,_ in es)},
             'image_link_geometry':{'pass':link,'expected_linked_occurrences':linked},
             **({'short_image_link_label_adjacent':{'pass':adjacency,'expected_short_labels':labels}} if labels else {})}
-
-
-def synthetic_inline_check(path):
-    """Independent fixture check: short link must sit beside its own icon.
-
-    This is a deliberate visual acceptance rule for a short linked label that
-    fits on a line. Arbitrary long source lines can legitimately reflow.
-    """
-    with pymupdf.open(path) as pdf:
-        found=False
-        for page in pdf:
-            for label in page.search_for('Incident_log.xlsx'):
-                for i in page.get_image_info():
-                    rect=pymupdf.Rect(i['bbox'])
-                    overlap=min(rect.y1,label.y1)-max(rect.y0,label.y0)
-                    if abs(rect.width-12)<1 and abs(rect.height-12)<1 and overlap>4 and -1 <= label.x0-rect.x1<=8:
-                        found=True
-        text=''.join(p.get_text() for p in pdf)
-        return {'synthetic_icon_and_filename_inline':found,
-                'synthetic_no_automatic_alt_caption':'Spreadsheet icon fixture' not in text and '[U+200B]Spreadsheet icon fixture' not in text}

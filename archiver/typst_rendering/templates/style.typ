@@ -1,4 +1,4 @@
-// Typst trial v4. Shared appearance only; message content is supplied separately.
+// Shared production appearance; message content is supplied separately.
 // All body copy and record values are content/string values, never evaluated markup.
 #let body-size = 11pt
 #let field-width = 104pt
@@ -8,7 +8,7 @@
 // Preserve exact code points. Measure long tokens in the inherited font; only
 // introduce real line breaks where a token cannot fit the conservative budget.
 // Line breaks can still affect viewer copy/paste. Exact values also remain in
-// the source model and the dedicated local identifier file.
+// the original EML and manifest.
 #let wrap-value(value, limit: 350pt) = {
   let words = value.split(" ")
   for (i, word) in words.enumerate() {

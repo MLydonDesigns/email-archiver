@@ -10,12 +10,15 @@ BLOCKS={'paragraph','heading','quote','list','table','pre','plain','image','rule
 
 
 def is_block(n):
+    """Distinguish native block nodes from inline image occurrences."""
     return n['kind'] in BLOCKS and not (n['kind']=='image' and n.get('presentation',{}).get('mode')=='inline')
 
 
 def normalize_document(doc):
+    """Split redundant block wrappers and duplicate formatting on a copy of the source projection."""
     stats=Counter()
     def nodes(seq):
+        """Normalize child nodes recursively without distributing protected formatting across unrelated blocks."""
         result=[]
         for original in seq:
             n=deepcopy(original)

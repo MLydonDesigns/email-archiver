@@ -24,10 +24,7 @@ outputs-*/
 .v8-*/
 .email-archive-v8-*/
 *.pdf
-*.aux
-*.out
 *.log
-*.toc
 
 # Python environments, caches and test output
 .venv/
@@ -57,3 +54,7 @@ private_regression/
 
 /ENGINEERING_REPORT.md
 /python_design_guide.md
+
+# Production scratch and cooperative publication lock
+.archive-stage-*/
+.email-archive-publish/

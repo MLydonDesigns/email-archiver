@@ -5,31 +5,25 @@ from __future__ import annotations
 from copy import deepcopy
 from email import policy
 from email.parser import BytesParser
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import shutil
 
-from .. import config
+from ..common import message_ids
 from ..html import html_visible
 from ..metadata import get_date, header_value
 from ..mime import archive_record, decoded_text_from_entry
 from ..segments import html_document, plain_document
-from ..storage import _relative_file_path, write_json
-from .lineage import ATTACHMENTS_FOLDER, archive_path, digest, retained_body_fingerprints
+from ..storage import _relative_file_path
+from ..layout import MIME_FOLDER, attachment_path
+from ..documentary import save_retained_views
+from .lineage import archive_path, digest, retained_body_fingerprints
 
 
 def _component(value: str) -> str:
+    """Require a single safe record-directory component before reconstructing scratch data."""
     if not _relative_file_path(value) or '/' in value:
         raise ValueError('Unsafe source record component')
     return value
-
-
-def attachment_path(row: dict, item: dict) -> str:
-    """Use stable message/record identity to prevent attachment name collisions."""
-    saved = item['saved_as']
-    if not _relative_file_path(saved) or not PurePosixPath(saved).is_relative_to('parts'):
-        raise ValueError('Unsafe saved MIME path')
-    return (PurePosixPath(ATTACHMENTS_FOLDER) / _component(row['slug']) /
-            _component(item['record_id']) / PurePosixPath(saved).name).as_posix()
 
 
 def _retained_views(row: dict, folder: Path, settings: dict) -> tuple[str, str | None]:
@@ -37,6 +31,7 @@ def _retained_views(row: dict, folder: Path, settings: dict) -> tuple[str, str |
     main = row['records'][0]
     parts = {p['mime_path']: p for p in main['mime_parts']}
     def view(path):
+        """Read and independently fingerprint the selected decoded MIME payload."""
         part = parts.get(path)
         if part is None:
             return None
@@ -105,15 +100,20 @@ def rehydrate(root: Path, scratch: Path, manifest: dict) -> dict:
                 or row['from'] != header_value(msg, 'From') or row['to'] != header_value(msg, 'To')
                 or row['date_original'] != header_value(msg, 'Date')):
             raise ValueError('Source record identity or attribution disagrees with original EML')
+        ids = message_ids(header_value(msg, 'Message-ID'))
+        if (row['message_id'] != (ids[0] if len(ids) == 1 else None)
+                or row['reply_ids'] != message_ids(header_value(msg, 'In-Reply-To'))
+                or row['references'] != message_ids(header_value(msg, 'References'))):
+            raise ValueError('Message identifier headers disagree with original EML')
         if any(r['record_id'] != f'{expected_id}-M{i:03d}' or r['source'] != expected_source
                for i, r in enumerate(recorded, 1)):
             raise ValueError('Invalid embedded record identity')
-        full = scratch / config.SUPPORT_DIR / 'Complete Records' / _component(row['slug'])
+        full = scratch / MIME_FOLDER / _component(row['slug'])
         full.mkdir(parents=True)
         rebuilt = []
-        # The MIME preservation parser is reused without producing TeX or PDFs.
+        # Reparse the exact original bytes independently of the build stage.
         archive_record(msg, full, expected_source, _component(main['record_id']), raw,
-                       'original EML bytes', main['generated_utc'], rebuilt, False, write_sources=False)
+                       'original EML bytes', main['generated_utc'], rebuilt)
         keys = ('record_id', 'mime_path_in_source', 'record_representation', 'record_representation_sha256',
                 'record_representation_bytes', 'source', 'mime_parts', 'primary_body_mime_path', 'display_body_mime_path')
         if len(rebuilt) != len(recorded) or any(any(a[k] != b[k] for k in keys) for a,b in zip(rebuilt, recorded)):
@@ -137,21 +137,9 @@ def rehydrate(root: Path, scratch: Path, manifest: dict) -> dict:
         if expected:
             raise ValueError('Missing extracted attachments')
         folder = full / _component(main['record_id'])
-        # The legacy projection adapter uses this pointer only to find the
-        # temporary MIME folder; it never reads a TeX file.
-        row['full_tex_path'] = (folder / 'record.tex').relative_to(scratch).as_posix()
+        row['_mime_dir'] = folder.relative_to(scratch).as_posix()
         plain, rich = _retained_views(row, folder, manifest['effective_config'])
-        retained = scratch / config.SUPPORT_DIR / 'Verification' / 'Retained Bodies'
-        retained.mkdir(parents=True, exist_ok=True)
-        for kind, value, suffix in (('plain', plain, '.txt'), ('html', rich, '.html')):
-            path = retained / (_component(row['slug']) + suffix)
-            row['retained_' + kind + '_path'] = None
-            if value is not None:
-                path.write_bytes(value.encode('utf8'))
-                row['retained_' + kind + '_path'] = path.relative_to(scratch).as_posix()
+        save_retained_views(scratch, row, plain, rich)
         if retained_body_fingerprints(scratch, row) != row['retained_body_fingerprints']:
             raise ValueError('Reconstructed retained body fingerprint differs')
-    config_path = f'{config.SUPPORT_DIR}/Verification/effective_config.json'
-    write_json(scratch / config_path, manifest['effective_config'])
-    prepared['files'] = [{'path': config_path}]
     return prepared

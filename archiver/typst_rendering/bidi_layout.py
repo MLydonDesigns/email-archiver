@@ -13,12 +13,19 @@ import unicodedata as ud
 CONTROLS=set('\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069')
 
 
-def rtl(c): return ud.bidirectional(c) in ('R','AL')
-def ltr(c): return ud.bidirectional(c)=='L'
-def mark(c): return ud.category(c).startswith('M')
+def rtl(c):
+    """Recognize strong RTL characters using Unicode bidi classes."""
+    return ud.bidirectional(c) in ('R','AL')
+def ltr(c):
+    """Recognize strong LTR characters using Unicode bidi classes."""
+    return ud.bidirectional(c)=='L'
+def mark(c):
+    """Keep combining marks attached to their base characters."""
+    return ud.category(c).startswith('M')
 
 
 def visible_value(nodes):
+    """Collect inline text for direction detection without changing the projection."""
     return ''.join(n.get('value','') if n['kind']=='text' else visible_value(n.get('children',[])) for n in nodes)
 
 
@@ -43,13 +50,16 @@ def rtl_phrases(value):
 
 
 def refine_bidi(doc):
+    """Return a layout-only copy with conservative short RTL phrase isolation and counters."""
     result=deepcopy(doc);stats=Counter()
     def native(n):
         # Long identifiers still use the established measured wrapping path.
+        """Prefer native shaping for bounded runs; long identifiers still need measured wrapping."""
         if all(len(w)<=40 for w in n['value'].split()) and len(n['value'])<=500:
             return {**n,'native_bidi':True}
         return n
     def visit(seq,context=None,protected=False):
+        """Propagate direction through the tree while respecting protected link and decoration scopes."""
         out=[]
         for original in seq:
             n=deepcopy(original);k=n['kind'];ctx=context
@@ -88,33 +98,3 @@ def refine_bidi(doc):
         return out
     for body in result['bodies']:body['nodes']=visit(body['nodes'])
     return result,dict(stats)
-
-
-def diagnostics(path,model):
-    """Private diagnostic: retain actual extracted strings and glyph positions.
-
-    This is evidence for visual/logical review, never a pass criterion.
-    """
-    import pymupdf
-    from .pdf_audit import expected_text,rtl_trace_text,compact
-    from .bidi_audit import groups, line_text, has_rtl, reconstruct_split_rtl
-    expected=[''.join(expected_text(b['nodes'])) for b in model['bodies']]
-    pages=[]
-    with pymupdf.open(path) as pdf:
-        for p in pdf:
-            if not any(rtl(c) for c in p.get_text()):continue
-            lines=[]
-            for b in p.get_text('dict')['blocks']:
-                for l in b.get('lines',[]):
-                    value=''.join(s['text'] for s in l['spans'])
-                    if any(rtl(c) for c in value):lines.append({'bbox':l['bbox'],'text':value,'reconstructed':rtl_trace_text(p,l)})
-            actual_traces=p.get_texttrace()
-            extracted_lines=[l for b in p.get_text('dict')['blocks'] for l in b.get('lines',[])]
-            baselines=[]
-            for group in groups(extracted_lines):
-                if len(group)>1 and has_rtl(''.join(map(line_text,group))):
-                    rebuilt=reconstruct_split_rtl(group,actual_traces,compact)
-                    baselines.append({'fragments':[{'bbox':l['bbox'],'text':line_text(l)} for l in group],'reconstructed':rebuilt,'ambiguous':rebuilt is None})
-            traces=[{'bidi_level':s.get('bidi_lvl'),'bbox':s['bbox'],'glyphs':[{'unicode':chr(c[0]),'origin':c[2],'bbox':c[3]} for c in s['chars']]} for s in actual_traces]
-            pages.append({'page':p.number+1,'lines':lines,'split_baselines':baselines,'traces':traces})
-    return {'expected_bodies':expected,'pages':pages,'note':'Private diagnostic only; no unordered character matching or waiver.'}

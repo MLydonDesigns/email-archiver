@@ -11,9 +11,12 @@ from pathlib import Path
 from .projection import payload_body
 from .source_audit import SKIP
 
-def sha(text):return sha256(text.encode('utf-8')).hexdigest()
+def sha(text):
+    """Fingerprint exact UTF-8 text, including its original whitespace."""
+    return sha256(text.encode('utf-8')).hexdigest()
 
 def leaf_view(raw):
+    """Enumerate independently parsed documentary HTML leaves in source order."""
     soup=BeautifulSoup(raw,'html.parser');result=[]
     for n in (soup.body or soup).descendants:
         if isinstance(n,Comment) or n.find_parent(list(SKIP)):continue
@@ -21,6 +24,7 @@ def leaf_view(raw):
     return result
 
 def substantive(leaves):
+    """Retain meaningful text, resource attributes and inherited link destinations for comparison."""
     result=[]
     for n in leaves:
         if isinstance(n,NavigableString):
@@ -36,6 +40,7 @@ def substantive(leaves):
     return result
 
 def verify_record_cuts(archive,row):
+    """Reconstruct each applied cut independently from original payloads and compare the retained views."""
     applied=[d for d in row.get('quotation_decisions',[]) if d['applied']]
     if not applied:return {'pass':True,'applied':0,'views_checked':0,'failed_checks':[]}
     errors=[];checked=0
@@ -43,9 +48,9 @@ def verify_record_cuts(archive,row):
         if d.get('manual_override')=='omit':
             if not d.get('manual_authorization'):errors.append('manual_authorization_unrecorded')
         elif d.get('outcome')!='EQUIVALENT' or not d.get('verified') or any(v['result'] in ('MODIFIED','UNCERTAIN') for v in d.get('layers',{}).values()):errors.append('unsupported_automatic_cut')
-    rec=row['records'][0];folder=(archive/(row.get('full_tex_path') or row['full_record_path'])).parent
+    rec=row['records'][0];folder=archive / row['_mime_dir']
     for kind in ('plain','html'):
-        retained_path=row.get('retained_'+kind+'_path')
+        retained_path=row.get('_retained_'+kind+'_path')
         locs=[(d,d.get('locations',{}).get(kind)) for d in applied]
         if not retained_path:
             if any(l for _,l in locs):errors.append(kind+'_retained_missing')
@@ -55,7 +60,7 @@ def verify_record_cuts(archive,row):
         if len(paths)!=1:errors.append(kind+'_mime_identity');continue
         part=next((p for p in rec['mime_parts'] if p['mime_path']==next(iter(paths)) and p.get('saved_as')),None)
         if part is None:errors.append(kind+'_original_payload_missing');continue
-        raw,warning=payload_body(archive,folder,part)
+        raw,warning=payload_body(folder,part)
         if kind=='plain' and part['content_type']=='text/html':
             from archiver.html import html_visible
             raw=html_visible(raw)

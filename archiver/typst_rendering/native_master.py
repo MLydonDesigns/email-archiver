@@ -6,10 +6,11 @@ import pymupdf
 from .pdf_audit import compact, ordered_match, layout_violations, check_document, passed
 
 
-def ranges_from_outline(path, records, *, qualified=False):
+def ranges_from_outline(path: Path, records: list[dict]) -> list[dict]:
+    """Derive record page ranges from the actual native PDF outline; reject unexpected titles or order."""
     with pymupdf.open(path) as pdf:
         toc=[t for t in pdf.get_toc() if t[0]==1]
-        titles=['Chronological Correspondence',*[('Email '+r['sequence']+' | ' if qualified else '')+r['subject'] for r in records]]
+        titles=['Chronological Correspondence',*['Email '+r['sequence']+' | '+r['subject'] for r in records]]
         if len(toc)!=len(titles) or any(compact(t[1])!=compact(title) for t,title in zip(toc,titles)):
             raise ValueError('Native master outline does not match ordered record subjects')
         starts=[t[2] for t in toc]
@@ -18,8 +19,9 @@ def ranges_from_outline(path, records, *, qualified=False):
         return [{**r,'start':start,'end':end-1} for r,start,end in zip(records,starts[1:],starts[2:]+[len(pdf)+1])]
 
 
-def check_native_master(path, ranges, documents, assets, synthetic=False):
-    actual=ranges_from_outline(path,ranges,qualified=True)
+def check_native_master(path: Path, ranges: list[dict], documents: list[dict], assets: Path) -> dict:
+    """Audit the index, physical page ranges and each rendered body without changing the delivered PDF."""
+    actual=ranges_from_outline(path,ranges)
     if not ranges: raise ValueError('Native master requires records')
     with pymupdf.open(path) as pdf, TemporaryDirectory() as tmp:
         idx_count=ranges[0]['start']-1
@@ -40,9 +42,6 @@ def check_native_master(path, ranges, documents, assets, synthetic=False):
                 part.insert_pdf(pdf,from_page=a,to_page=b)
                 temp=Path(tmp)/'part.pdf';part.save(temp)
             result=check_document(temp,doc,assets)
-            if synthetic and doc['subject']=='Source-relative linked images':
-                from .image_audit import synthetic_inline_check
-                result['checks'].update(synthetic_inline_check(temp))
             result['checks'].pop('local_page_numbers') # volume numbering checked above
             start_text=pdf[a].get_textbox(pymupdf.Rect(0,76,pdf[a].rect.width,270))
             result['checks']['record_starts_on_new_page']=compact(start_text).startswith(compact('CONDENSED CORRESPONDENCE RECORD'+'Email '+doc['sequence']+' | '+doc['subject']))

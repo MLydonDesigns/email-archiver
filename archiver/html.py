@@ -12,13 +12,10 @@ from tinycss2.color3 import parse_color
 from urllib.parse import unquote
 from urllib.parse import urlsplit
 import re
-import shutil
 import tinycss2
 
 from . import config
 from .historical_policy import benign_office_comments, benign_direction
-from .common import canonical
-from .tex import archive_escape, para_lines
 
 BLOCK_TAGS = {'p', 'div', 'section', 'article', 'header', 'footer', 'blockquote', 'li', 'ul', 'ol', 'table', 'tr', 'td', 'th', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'hr', 'address', 'dl', 'dt', 'dd'}
 
@@ -30,7 +27,7 @@ COLOR_NAMES = {'black': '000000', 'white': 'FFFFFF', 'red': 'FF0000', 'blue': '0
 
 
 def css_color(value: object) -> str | None:
-    """Convert supported CSS colors to six hexadecimal digits for TeX and comparisons."""
+    """Convert supported CSS colors to six hexadecimal digits for rendering and comparisons."""
     v = str(value).strip().lower()
     if v in COLOR_NAMES:
         return COLOR_NAMES[v]
@@ -51,6 +48,7 @@ def css_color(value: object) -> str | None:
 
 
 def _parse_declarations(raw: object) -> tuple[dict[str, str], bool]:
+    """Parse supported CSS declarations and report syntax that cannot be interpreted safely."""
     parsed = [d for d in tinycss2.parse_declaration_list(str(raw), skip_comments=True,
                                                         skip_whitespace=True) if d.type == 'declaration']
     return ({d.lower_name: tinycss2.serialize(d.value).strip() for d in parsed},
@@ -190,79 +188,6 @@ def safe_href(url: str) -> str | None:
     return None
 
 
-def latex_href(url: str, label: str, explicit_color: bool = False) -> str:
-    """Escape a hyperlink destination separately from its already formatted label."""
-    url = safe_href(url)
-    if not url:
-        return label
-    # hyperref accepts escaped special characters in its URL argument.
-    escaped = ''.join({'\\': r'\textbackslash{}', '{': r'\{', '}': r'\}', '%': r'\%', '#': r'\#', '&': r'\&', '_': r'\_', '$': r'\$', '^': r'\^{}', '~': r'\string~'}.get(c, c) for c in url)
-    return r'\href{' + escaped + '}{' + (label if explicit_color else r'\textcolor[HTML]{174A87}{' + label + '}') + '}'
-
-
-def inline_plain(text: str) -> str:
-    """Turn supported plain-text link annotations and bare URLs into clickable labels."""
-    # Convert common Outlook plain-text label<URL> and bare URLs to links.
-    # Only the explicit label is displayed when it can be identified safely.
-    out = []
-    pos = 0
-    pattern = r'(?P<label>[^\n<>]{1,100}?)<(?P<target>(?:https?://|mailto:|tel:)[^<>\s]+)>|(?P<bare>https?://[^\s<>]+)'
-    for m in re.finditer(pattern, text, re.I):
-        out.append(archive_escape(text[pos:m.start()]))
-        if m['target']:
-            label = m['label']
-            target = m['target']
-            lead = ''
-            # Restrict label to text after a colon, sentence boundary or leading whitespace.
-            cut = max(label.rfind(': '), label.rfind('. '))
-            if cut >= 0:
-                lead, label = label[:cut + 2], label[cut + 2:]
-            out.append(archive_escape(lead) + latex_href(target, archive_escape(label or target)))
-        else:
-            target = m['bare']
-            clean = target.rstrip('.,;!?')
-            out.append(latex_href(clean, archive_escape(clean)) + archive_escape(target[len(clean):]))
-        pos = m.end()
-    out.append(archive_escape(text[pos:]))
-    return ''.join(out)
-
-
-def plain_rich_tex(text: str) -> str:
-    """Render plain lines and group consecutive list items into native TeX lists."""
-    lines = canonical(text).split('\n')
-    out = []
-    stack = []
-    def close_all():
-        while stack:
-            out.append(r'\end{' + stack.pop()[1] + '}')
-    for line in lines:
-        m = re.match(r'^(\s*)([*•–-]|(?:\d+|[A-Za-z]|[IVXLCDMivxlcdm]+)[.)])\s+(\S.*)$', line)
-        if m:
-            indent = len(m[1].expandtabs(4))
-            env = 'itemize' if m[2] in '*•–-' else 'enumerate'
-            while stack and indent < stack[-1][0]:
-                out.append(r'\end{' + stack.pop()[1] + '}')
-            if stack and indent == stack[-1][0] and env != stack[-1][1]:
-                out.append(r'\end{' + stack.pop()[1] + '}')
-            if not stack or indent > stack[-1][0]:
-                if len(stack) >= 3:
-                    indent = stack[-1][0]
-                else:
-                    stack.append((indent, env))
-                    out.append(r'\begin{' + env + '}')
-            out.append(r'\item[{' + archive_escape(m[2]) + '}] ' + inline_plain(m[3]))
-        elif not line.strip():
-            close_all()
-            out.append(r'\par\smallskip')
-        elif stack and line.startswith(' '):
-            out.append(inline_plain(line.strip()) + ' ')
-        else:
-            close_all()
-            out.append(r'\noindent ' + inline_plain(line) + r'\par')
-    close_all()
-    return '\n'.join(out)
-
-
 def image_key(node: Tag) -> tuple[str, str]:
     """Identify an HTML image reference by its source and alternative label."""
     return str(node.get('src', '')).strip(), str(node.get('alt', '')).strip()
@@ -327,34 +252,6 @@ def signature_resources(row: MessageRow, *, reviewed_hashes: set[str] | None = N
     return items, mapping
 
 
-def signature_display_map(root: Path, items: list[Attachment], mapping: dict[tuple[str, str], Attachment]) -> dict[tuple[str, str], str]:
-    """Choose a placeholder, suppression or a verified local graphic for each signature."""
-    if config.SIGNATURE_IMAGE_MODE == 'list':
-        return {}
-    result = {}
-    for key, item in mapping.items():
-        result[key] = ''
-        if config.SIGNATURE_IMAGE_MODE != 'render':
-            continue
-        suffix = {'image/png': '.png', 'image/jpeg': '.jpg'}.get(item['content_type'])
-        if suffix is None:
-            result[key] = archive_escape('[Image: ' + (key[1] or 'signature image') + ']')
-            continue
-        # Local archived bytes only, a generated ASCII-only filename for TeX.
-        filename = 'signature-' + item['sha256'] + suffix
-        dest = root / config.SUPPORT_DIR / 'LaTeX Sources' / filename
-        if not dest.exists():
-            from PIL import Image
-            with Image.open(root / item['archive_path'], formats=['JPEG', 'PNG']) as pic:
-                if pic.width * pic.height > 16_000_000 or pic.format != ('PNG' if suffix == '.png' else 'JPEG'):
-                    raise ValueError('Unsupported or oversized signature image')
-                pic.verify()
-            shutil.copyfile(root / item['archive_path'], dest)
-        result[key] = r'\includegraphics[width=1.8in,height=0.8in,keepaspectratio]{' + filename + '}'
-    return result
-
-
-
 def ordered_label(number: int, kind: str) -> str:
     """Format HTML's decimal, alphabetic and Roman ordered-list labels."""
     if kind in {'a', 'A'} and 0 < number <= 10**8:
@@ -370,132 +267,6 @@ def ordered_label(number: int, kind: str) -> str:
             label += glyph * count
         return label.lower() if kind == 'i' else label
     return str(number)
-
-def rich_html_tex(raw: str, signature_display: dict[tuple[str, str], str] | None = None) -> str:
-    """Walk supported HTML in document order and emit escaped, styled TeX locally."""
-    soup = BeautifulSoup(raw, 'html.parser')
-    styles = style_map(soup)
-    def render(node, depth=0, in_link=False, inherited_color=None):
-        # Recurse through supported elements, passing color and list depth
-        # down to children. Only escaped text reaches the generated document.
-        if isinstance(node, Comment):
-            return ''
-        if isinstance(node, NavigableString):
-            return archive_escape(re.sub(r'\s+', ' ', str(node)))
-        if not isinstance(node, Tag) or node.name in SKIP_TAGS:
-            return ''
-        name = node.name
-        s = styles.get(id(node), {})
-        color = css_color(s.get('color', ''))
-        effective_color = color or inherited_color
-        presentation = presentation_issue(node, s)
-        # Expose textual material even if the source presentation suppresses it.
-        # The original DOM remains in the complete record.
-        warning = archive_escape('[Presentation review: ' + presentation + '] ') if presentation else ''
-        if name == 'pre':
-            return '\n'.join(para_lines(node.get_text(), True))
-        if name == 'br':
-            return r'\leavevmode\newline{}'
-        if name == 'hr':
-            return '\n' + r'\par\smallskip\hrule\smallskip' + '\n'
-        if name == 'img':
-            key = image_key(node)
-            if signature_display is not None and key in signature_display:
-                return signature_display[key]
-            return archive_escape('[Image: ' + str(node.get('alt') or 'inline image; see archived resources') + ']')
-        if name in {'ul', 'ol'}:
-            env = 'itemize' if name == 'ul' else 'enumerate'
-            items = [x for x in node.children if isinstance(x, Tag) and x.name == 'li']
-            if not items:
-                return ''.join(render(c, depth, in_link, effective_color) for c in node.children)
-            def integer(value, default):
-                try:
-                    return int(value)
-                except (TypeError, ValueError):
-                    return default
-            reverse = node.has_attr('reversed')
-            number = integer(node.get('start'), len(items) if reverse else 1)
-            step = -1 if reverse else 1
-            result = ['\\begin{' + env + '}'] if depth < 4 else []
-            for item in node.children:
-                if isinstance(item, Tag) and item.name == 'li':
-                    number = integer(item.get('value'), number)
-                    label = ordered_label(number, item.get('type', node.get('type', '1'))) + '.' if name == 'ol' else '•'
-                    number += step
-                    value = render(item, depth + 1, in_link, effective_color)
-                    if depth < 4:
-                        result.append(r'\item[{' + archive_escape(label) + '}] ' + value)
-                    else:
-                        result.append(r'\par\noindent ' + archive_escape(label) + ' ' + value)
-                elif isinstance(item, Tag) or (isinstance(item, NavigableString) and str(item).strip()):
-                    if depth < 4 and not any(x.startswith(r'\item') for x in result):
-                        result.append(r'\item[] ')
-                    result.append(render(item, depth + 1, in_link, effective_color))
-            if depth >= 4:
-                return '\n'.join(result)
-            result.append('\\end{' + env + '}')
-            return '\n' + '\n'.join(result) + '\n'
-        if name == 'table':
-            # Preserve each cell in reading order; avoid overflowing wide email tables.
-            rows = []
-            for tr in node.find_all('tr', recursive=True):
-                if tr.find_parent('table') is not node:
-                    continue
-                cells = [render(c, depth, in_link, effective_color).strip() for c in tr.find_all(['td', 'th'], recursive=False)]
-                rows.append(' \\quad | \\quad '.join(cells) + r'\par')
-            return '\n' + r'\par\smallskip' + '\n'.join(rows) + r'\smallskip' + '\n'
-        # Word stores the original label in an mso-list:Ignore span. Keep
-        # the displayed label rather than substituting a new bullet or number.
-        if name in {'p', 'div'} and not node.find_parent('li') and ('mso-list' in s or any('MsoListParagraph' in str(c) for c in node.get('class', []))):
-            marker = next((child for child in node.find_all(True)
-                           if styles.get(id(child), {}).get('mso-list', '').lower() == 'ignore'), None)
-            if marker is not None:
-                label = marker.get_text(strip=True)
-                marker.extract()
-                val = ''.join(render(c, depth, in_link, effective_color) for c in node.children).strip()
-                if label and val:
-                    return '\n' + r'\begin{itemize}\item[{' + archive_escape(label) + '}] ' + val + r'\end{itemize}' + '\n'
-                return warning + archive_escape(label) + ' ' + val
-        val = ''.join(render(c, depth, in_link or name == 'a', effective_color) for c in node.children)
-        weight = s.get('font-weight', '').lower()
-        if name in {'b', 'strong', 'th', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'} or weight in {'bold', 'bolder', '600', '700', '800', '900'}:
-            val = r'{\bfseries ' + val + '}'
-        elif weight in {'normal', '400'}:
-            val = r'{\mdseries ' + val + '}'
-        if name in {'i', 'em', 'cite'} or s.get('font-style', '').lower() in {'italic', 'oblique'}:
-            val = r'{\itshape ' + val + '}'
-        elif s.get('font-style', '').lower() == 'normal':
-            val = r'{\upshape ' + val + '}'
-        # Underline only inline material; avoid boxing a paragraph or a list.
-        decoration = s.get('text-decoration-line', s.get('text-decoration', '')).lower()
-        if (name == 'u' or 'underline' in decoration) and name not in BLOCK_TAGS and not node.find(list(BLOCK_TAGS)):
-            # Keep the link outside the underline so long labels can wrap.
-            if not node.find(True) and len(val) > 48:
-                val = ' '.join(r'\underline{' + word + '}' if word else '' for word in val.split(' '))
-            else:
-                val = r'\underline{' + val + '}'
-        if name == 'a':
-            val = latex_href(node.get('href', ''), val or archive_escape(node.get('href', '')), bool(effective_color))
-        if name in {'sup', 'sub'}:
-            val = ('\\textsuperscript{' if name == 'sup' else '\\textsubscript{') + val + '}'
-        if name in {'s', 'strike', 'del'} or 'line-through' in decoration:
-            val = r'\sout{' + val + '}'
-        background = css_color(s.get('background-color', s.get('background', ''))) or ('FFFF00' if name == 'mark' else None)
-        if background and name not in BLOCK_TAGS and not node.find(list(BLOCK_TAGS)):
-            val = r'\colorbox[HTML]{' + background + '}{' + val + '}'
-        color = css_color(s.get('color', ''))
-        if color:
-            val = r'{\color[HTML]{' + color + '}' + val + '}'
-        val = warning + val
-        if name == 'li':
-            return val
-        if name in BLOCK_TAGS:
-            if not val.strip():
-                return r'\par\smallskip' + '\n'
-            return '\n' + r'\par ' + val + r'\par' + ('\\smallskip' if name in {'p', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'} else '') + '\n'
-        return val
-    return render(soup.body or soup)
-
 
 def html_visible(raw: str) -> str:
     """Derive a text view for HTML-only mail while retaining block and line breaks."""

@@ -147,7 +147,10 @@ class BidirectionalPDFTests(unittest.TestCase):
             root=Path(tmp)
             for f in TEMPLATES.glob('*.typ'):shutil.copy2(f,root/f.name)
             (root/'document.json').write_text(json.dumps(model,ensure_ascii=False),encoding='utf8')
-            TypstCompiler(timeout=120).compile(root, 'document.typ', 'result.pdf')
+            for name in ('document.typ', 'record.typ'):
+                shutil.copy2(Path(__file__).parent / 'controls/bidi' / name, root / name)
+            from archiver.typst_rendering.fonts import load_font_lock
+            TypstCompiler(timeout=120, font_dirs=(load_font_lock().directory,)).compile(root, 'document.typ', 'result.pdf')
             r=check_document(root/'result.pdf',model)
             self.assertTrue(passed(r),r['checks'])
             self.assertTrue(all(audit_tags(root/'result.pdf')['checks'].values()))

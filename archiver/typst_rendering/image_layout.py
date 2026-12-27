@@ -34,6 +34,7 @@ def source_layout(tag, style, pixels, warn):
     raw={k:str(tag[k]) for k in ('width','height','align') if tag.has_attr(k)}
     css={k:style[k] for k in ('width','height','max-width','max-height','display','vertical-align','float','object-fit') if k in style}
     def dimension(key):
+        """Resolve an authored fixed length and warn when its units cannot be reproduced."""
         try:
             return length_pt(css[key]) if key in css else length_pt(raw.get(key),html=True)
         except ValueError:
@@ -110,6 +111,7 @@ def group_short_image_links(doc):
     siblings; it does not apply text decorations to the image.
     """
     def linked_text(n,url,inside=False):
+        """Recognize only text under the same link destination as the source image."""
         if n['kind']=='text':return n['value'] if inside else None
         if n['kind']=='link':
             if n['url']!=url:return None
@@ -119,6 +121,7 @@ def group_short_image_links(doc):
         return ''.join(parts) if all(p is not None for p in parts) else None
     clean=lambda v:re.sub(r'\s+',' ',v.replace('\u200b','')).strip()
     def visit(seq):
+        """Walk nested body, list and table children without losing inherited structure."""
         seq=deepcopy(seq)
         for n in seq:
             if 'children' in n:n['children']=visit(n['children'])
@@ -146,6 +149,7 @@ def group_short_image_links(doc):
     return result
 
 def has_image(n):
+    """Find image descendants without treating containers as image occurrences."""
     return n['kind']=='image' or any(has_image(c) for c in n.get('children',[])) or any(has_image(c) for k in ('items','cells') for i in n.get(k,[]) for c in i['children'])
 
 
@@ -157,6 +161,7 @@ def isolate_images(doc):
     The caller keeps the original projected document for independent audit.
     """
     def visit(seq):
+        """Walk nested body, list and table children without losing inherited structure."""
         out=[]
         for original in seq:
             n=deepcopy(original); kind=n['kind']
@@ -197,6 +202,7 @@ def leaf_signature(doc):
     """Verify leaf data, ordered effective image style and text scopes/links."""
     result=[]
     def visit(seq,styles=(),urls=()):
+        """Walk nested body, list and table children without losing inherited structure."""
         for n in seq:
             k=n['kind']
             if k=='format': visit(n['children'],styles+(n['style'],),urls)
@@ -219,6 +225,7 @@ def leaf_signature(doc):
 def image_occurrences(documents):
     """Original source-image occurrences and inherited links for independent audit."""
     def visit(seq, url=None):
+        """Walk nested body, list and table children without losing inherited structure."""
         for n in seq:
             if n['kind']=='image': yield n,n.get('image_url',url)
             else:
