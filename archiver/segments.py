@@ -96,7 +96,8 @@ def dom_leaves(soup: BeautifulSoup):
             yield node
 
 
-def html_document(raw: str) -> Document:
+def html_document(raw: str, *, historical_policy: str | None = None,
+                  max_dom_nodes: int | None = None, max_dom_depth: int | None = None) -> Document:
     """Map HTML leaves to logical lines while retaining the full document for styling."""
     soup = BeautifulSoup(raw, 'html.parser')
     leaves = tuple(dom_leaves(soup))
@@ -118,7 +119,8 @@ def html_document(raw: str) -> Document:
         previous = container
     if chunk:
         lines.append(Line(start, len(leaves), ''.join(chunk)))
-    return Document(raw, lines, soup, leaves, style_map(soup))
+    return Document(raw, lines, soup, leaves, style_map(soup, historical_policy=historical_policy,
+                                                       max_dom_nodes=max_dom_nodes, max_dom_depth=max_dom_depth))
 
 
 def plain_document(raw: str) -> Document:

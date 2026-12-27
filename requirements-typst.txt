@@ -1,0 +1,2 @@
+# Compatibility alias; Typst is now a standard runtime dependency.
+-r requirements.txt

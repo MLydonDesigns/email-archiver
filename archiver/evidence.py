@@ -15,9 +15,11 @@ import re
 import unicodedata
 from typing import TypeVar
 
+from . import config
 from .common import sha
 from .models import LayerCheck, MessageRow
 from .html import presentation_issue, css_color, declarations, image_key, safe_href
+from .historical_policy import authorized_offset
 from .relationships import PREFIX, folded, possible_offsets
 from .segments import Document, Interpretation, MessageSegment, Region, html_document, interpret
 
@@ -509,6 +511,9 @@ def location(doc: Document, reg: Region, path: str | None, source: MessageRow | 
     data = asdict(attr)
     data['sent'] = attr.sent.isoformat() if attr.sent else None
     data['possible_offset_minutes'] = possible_offsets(attr, source) if source else []
+    if (source and config.HISTORICAL_EQUIVALENCE_POLICY == 'outlook-v1'
+            and authorized_offset(attr, source, data['possible_offset_minutes'], config.HISTORICAL_TIMEZONE)):
+        data['authorized_historical_timezone'] = config.HISTORICAL_TIMEZONE
     return dict(mime_part=path, units='DOM leaves' if doc.soup else 'decoded characters',
                 start=reg.start, body_start=reg.body, end_exclusive=reg.end, depth=reg.depth,
                 attribution=data, decoded_sha256_utf8=sha(doc.raw.encode()))

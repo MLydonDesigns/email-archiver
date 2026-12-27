@@ -14,6 +14,7 @@ import re
 import unicodedata
 
 from . import config
+from .historical_policy import authorized_offset, historical_recipients
 from .models import MessageRow
 
 def build_relationship_graph(rows: list[MessageRow]) -> None:
@@ -277,7 +278,10 @@ def attribution_difference(attr: HistoricalAttribution, row: MessageRow) -> str:
                 offset = original.utcoffset()
             except (ValueError, TypeError, OverflowError):
                 offset = None
-            if offset is None or offset.total_seconds() / 60 not in offsets:
+            if (offset is None or offset.total_seconds() / 60 not in offsets) and not (
+                config.HISTORICAL_EQUIVALENCE_POLICY == 'outlook-v1'
+                and authorized_offset(attr, row, offsets, config.HISTORICAL_TIMEZONE)
+            ):
                 return 'Historical wall time requires an unrecorded timezone interpretation'
     if attr.subject is not None and topic(attr.subject) != topic(row['subject']):
         return 'Historical subject differs from source'
@@ -287,9 +291,16 @@ def attribution_difference(attr: HistoricalAttribution, row: MessageRow) -> str:
         original = getaddresses([str(v) for v in row['msg'].get_all(header, [])])
         # Outlook uses semicolons between recipients; email.getaddresses uses
         # RFC address lists. Normalize separators outside display-name quotes.
-        displayed = getaddresses([re.sub(r';(?=(?:[^"]*"[^"]*")*[^"]*$)', ',', quoted)])
+        if config.HISTORICAL_EQUIVALENCE_POLICY == 'outlook-v1':
+            displayed = historical_recipients(quoted)
+            if displayed is None:
+                return f'Historical {header} recipients cannot be parsed unambiguously'
+        else:
+            displayed = getaddresses([re.sub(r';(?=(?:[^"]*"[^"]*")*[^"]*$)', ',', quoted)])
         original_names = {address.casefold(): name for name, address in original if address}
         remaining = set(original_names)
+        if config.HISTORICAL_EQUIVALENCE_POLICY == 'outlook-v1' and len(original_names) != len(original):
+            return f'Historical {header} source recipients contain duplicate or missing addresses'
         if any(not address or '@' not in address for _, address in original):
             return f'Historical {header} source recipients cannot be corroborated'
         for name, address in displayed:

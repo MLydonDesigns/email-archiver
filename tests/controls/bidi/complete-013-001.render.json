@@ -1,0 +1,361 @@
+{
+  "type": "complete",
+  "id": "EML-D2085B655A9D39CF-M001",
+  "subject": "Mixed direction and meaningful punctuation",
+  "headers": [
+    [
+      "From",
+      "Bob Example <bob@example.test>"
+    ],
+    [
+      "To",
+      "Reader Example <reader@example.test>"
+    ],
+    [
+      "Cc",
+      "(not supplied in source)"
+    ],
+    [
+      "Bcc",
+      "(not supplied in source)"
+    ],
+    [
+      "Date",
+      "Tue, 14 Jan 2025 12:00:00 +0000"
+    ],
+    [
+      "Message-ID",
+      "<trial-13@example.test>"
+    ]
+  ],
+  "bodies": [
+    {
+      "label": "MIME part 1 | text/html",
+      "nodes": [
+        {
+          "kind": "paragraph",
+          "children": [
+            {
+              "kind": "text",
+              "value": "Arabic: ",
+              "native_bidi": true
+            },
+            {
+              "kind": "bidi_isolate",
+              "direction": "rtl",
+              "children": [
+                {
+                  "kind": "text",
+                  "value": "مرحبا بالعالم",
+                  "native_bidi": true
+                }
+              ]
+            },
+            {
+              "kind": "text",
+              "value": ". Hebrew: ",
+              "native_bidi": true
+            },
+            {
+              "kind": "bidi_isolate",
+              "direction": "rtl",
+              "children": [
+                {
+                  "kind": "text",
+                  "value": "שלום עולם",
+                  "native_bidi": true
+                }
+              ]
+            },
+            {
+              "kind": "text",
+              "value": ".",
+              "native_bidi": true
+            }
+          ]
+        },
+        {
+          "kind": "review",
+          "value": "Unsupported HTML visibility or direction attribute"
+        },
+        {
+          "kind": "paragraph",
+          "children": [
+            {
+              "kind": "format",
+              "style": {
+                "direction": "rtl"
+              },
+              "children": [
+                {
+                  "kind": "text",
+                  "value": "المبلغ ",
+                  "native_bidi": true
+                },
+                {
+                  "kind": "bidi_isolate",
+                  "children": [
+                    {
+                      "kind": "text",
+                      "value": "$1.50",
+                      "native_bidi": true
+                    }
+                  ]
+                },
+                {
+                  "kind": "text",
+                  "value": "، التاريخ ",
+                  "native_bidi": true
+                },
+                {
+                  "kind": "bidi_isolate",
+                  "children": [
+                    {
+                      "kind": "text",
+                      "value": "2025-01-14",
+                      "native_bidi": true
+                    }
+                  ]
+                },
+                {
+                  "kind": "text",
+                  "value": "، البريد ",
+                  "native_bidi": true
+                },
+                {
+                  "kind": "link",
+                  "url": "mailto:reader@example.test",
+                  "children": [
+                    {
+                      "kind": "bidi_isolate",
+                      "children": [
+                        {
+                          "kind": "text",
+                          "value": "reader@example.test",
+                          "native_bidi": true
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "kind": "text",
+                  "value": ".",
+                  "native_bidi": true
+                }
+              ]
+            }
+          ],
+          "direction": "rtl"
+        },
+        {
+          "kind": "review",
+          "value": "Unsupported HTML visibility or direction attribute"
+        },
+        {
+          "kind": "paragraph",
+          "children": [
+            {
+              "kind": "format",
+              "style": {
+                "direction": "ltr"
+              },
+              "children": [
+                {
+                  "kind": "text",
+                  "value": "Hebrew: ",
+                  "native_bidi": true
+                },
+                {
+                  "kind": "bidi_isolate",
+                  "direction": "rtl",
+                  "children": [
+                    {
+                      "kind": "text",
+                      "value": "שלום עולם",
+                      "native_bidi": true
+                    }
+                  ]
+                },
+                {
+                  "kind": "text",
+                  "value": " (3.5); ",
+                  "native_bidi": true
+                },
+                {
+                  "kind": "bidi_isolate",
+                  "children": [
+                    {
+                      "kind": "text",
+                      "value": "$2.75 ≠ $275",
+                      "native_bidi": true
+                    }
+                  ]
+                },
+                {
+                  "kind": "text",
+                  "value": ".",
+                  "native_bidi": true
+                }
+              ]
+            }
+          ],
+          "direction": "ltr"
+        },
+        {
+          "kind": "paragraph",
+          "children": [
+            {
+              "kind": "text",
+              "value": "Greek: Ελληνικά; decomposed Café."
+            }
+          ]
+        },
+        {
+          "kind": "text",
+          "value": " "
+        }
+      ],
+      "source_checks": {
+        "source_text_order": {
+          "pass": true,
+          "source_chunks": 6,
+          "exact_normalized": true
+        },
+        "source_links": {
+          "pass": true,
+          "source_links": 1,
+          "projected_links": 1
+        },
+        "source_list_associations": {
+          "pass": true,
+          "source_items": 0,
+          "projected_items": 0,
+          "ambiguous_children": 0
+        }
+      }
+    }
+  ],
+  "resources": [],
+  "material_notices": [],
+  "source_warnings": [],
+  "render_warnings": [
+    "Unsupported HTML visibility or direction attribute"
+  ],
+  "warnings": [
+    "Unsupported HTML visibility or direction attribute"
+  ],
+  "provenance": [
+    [
+      "Sequence",
+      "013"
+    ],
+    [
+      "Source File",
+      "13.eml"
+    ],
+    [
+      "Archived Filename",
+      "2025-01-14_Seq-013_Sub-MixedDirectionAndMeaningfulPunctuation_From-ExampleBob.eml"
+    ],
+    [
+      "Source Bytes",
+      "755"
+    ],
+    [
+      "Source SHA-256",
+      "d2085b655a9d39cf275bfc5c7ec04054ca27732a55e574de7225c8eb457b608d"
+    ],
+    [
+      "Record ID",
+      "EML-D2085B655A9D39CF-M001"
+    ],
+    [
+      "MIME Path",
+      "1"
+    ],
+    [
+      "Representation",
+      "original EML bytes"
+    ],
+    [
+      "Record Bytes",
+      "755"
+    ],
+    [
+      "Record SHA-256",
+      "d2085b655a9d39cf275bfc5c7ec04054ca27732a55e574de7225c8eb457b608d"
+    ],
+    [
+      "Generated UTC",
+      "2026-12-27T00:43:35Z"
+    ]
+  ],
+  "raw_headers": "From: Bob Example <bob@example.test>\nTo: Reader Example <reader@example.test>\nSubject: Mixed direction and meaningful punctuation\nDate: Tue, 14 Jan 2025 12:00:00 +0000\nMessage-ID: <trial-13@example.test>\nContent-Type: text/html; charset=\"utf-8\"\nContent-Transfer-Encoding: base64\nMIME-Version: 1.0",
+  "parts": [
+    {
+      "label": "Part 1 | text/html",
+      "fields": [
+        [
+          "Charset",
+          "utf-8"
+        ],
+        [
+          "Representation",
+          "transfer-decoded payload"
+        ],
+        [
+          "Saved Path",
+          "parts/1-payload.html"
+        ],
+        [
+          "Bytes",
+          "325"
+        ],
+        [
+          "SHA-256",
+          "d3a37f7f082217eb5487c3ee6971529dd5db0a047ca93f15a1d8b6966a4bd240"
+        ]
+      ],
+      "headers": [
+        [
+          "From",
+          "Bob Example <bob@example.test>"
+        ],
+        [
+          "To",
+          "Reader Example <reader@example.test>"
+        ],
+        [
+          "Subject",
+          "Mixed direction and meaningful punctuation"
+        ],
+        [
+          "Date",
+          "Tue, 14 Jan 2025 12:00:00 +0000"
+        ],
+        [
+          "Message-ID",
+          "<trial-13@example.test>"
+        ],
+        [
+          "Content-Type",
+          "text/html; charset=\"utf-8\""
+        ],
+        [
+          "Content-Transfer-Encoding",
+          "base64"
+        ],
+        [
+          "MIME-Version",
+          "1.0"
+        ]
+      ],
+      "defects": []
+    }
+  ],
+  "show_review_notes": false,
+  "compact_omission_notices": true,
+  "show_omission_notices": false,
+  "strict_body_audit": true
+}

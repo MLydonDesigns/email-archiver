@@ -13,8 +13,11 @@ license-files = ["LICENSE"]
 dynamic = ["dependencies"]
 
 [tool.setuptools]
-packages = ["archiver"]
+packages = ["archiver", "archiver.typst_rendering"]
 py-modules = ["email_archiver"]
+
+[tool.setuptools.package-data]
+"archiver.typst_rendering" = ["templates/*.typ", "font_resources/*.ttf", "font_resources/*.json", "font_resources/*.txt"]
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}

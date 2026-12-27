@@ -16,6 +16,7 @@ import shutil
 import tinycss2
 
 from . import config
+from .historical_policy import benign_office_comments, benign_direction
 from .common import canonical
 from .tex import archive_escape, para_lines
 
@@ -61,18 +62,23 @@ def declarations(raw: object) -> dict[str, str]:
     return _parse_declarations(raw)[0]
 
 
-def style_map(soup: BeautifulSoup) -> dict[int | None, dict[str, str] | set[str]]:
+def style_map(soup: BeautifulSoup, *, historical_policy: str | None = None,
+              max_dom_nodes: int | None = None, max_dom_depth: int | None = None) -> dict[int | None, dict[str, str] | set[str]]:
     """Resolve supported stylesheet and inline declarations for each parsed element."""
+    historical_policy = config.HISTORICAL_EQUIVALENCE_POLICY if historical_policy is None else historical_policy
+    max_dom_nodes = config.MAX_DOM_NODES if max_dom_nodes is None else max_dom_nodes
+    max_dom_depth = config.MAX_DOM_DEPTH if max_dom_depth is None else max_dom_depth
     styles = {}
     for count, node in enumerate(soup.descendants, 1):
-        if count > config.MAX_DOM_NODES or sum(1 for _ in node.parents) > config.MAX_DOM_DEPTH:
+        if count > max_dom_nodes or sum(1 for _ in node.parents) > max_dom_depth:
             raise ValueError('HTML exceeds configured size or nesting limit')
     # Email styles are usually simple class/element selectors. CSS specificity
     # approximated for ordinary rules; inline declarations take precedence.
     rules = []
     issues = set()
     if any(re.search(r'\[if\b', str(c), re.I) for c in soup.find_all(string=lambda x: isinstance(x, Comment))):
-        issues.add('Conditional client-specific HTML markup')
+        if historical_policy != 'outlook-v1' or not benign_office_comments(soup):
+            issues.add('Conditional client-specific HTML markup')
     if soup.select('link[rel~=stylesheet]'):
         issues.add('External stylesheet unavailable')
     for tag in soup.find_all('style'):
@@ -124,13 +130,16 @@ _UNSUPPORTED_PRESENTATION = frozenset({
 })
 
 
-def presentation_issue(tag: Tag, style: dict[str, str]) -> str | None:
+def presentation_issue(tag: Tag, style: dict[str, str], *, historical_policy: str | None = None) -> str | None:
     """Flag presentation that may hide, reorder or materially change text.
 
     Normal font sizes, default static positioning, and ordinary email margins
     and padding are not treated as unknown evidence.
     """
-    if tag.has_attr('hidden') or tag.has_attr('dir') or tag.name in {'bdo', 'bdi'}:
+    historical_policy = config.HISTORICAL_EQUIVALENCE_POLICY if historical_policy is None else historical_policy
+    if (tag.has_attr('hidden') or tag.name in {'bdo', 'bdi'}
+            or (tag.has_attr('dir') and (historical_policy != 'outlook-v1'
+                                         or not benign_direction(tag)))):
         return 'Unsupported HTML visibility or direction attribute'
     if style.get('display', '').lower() in {'none', 'flex', 'grid', 'inline-flex', 'inline-grid'} or style.get('visibility', '').lower() in {'hidden', 'collapse'} or style.get('mso-hide', '').lower() == 'all':
         return 'Unsupported CSS visibility or layout'
@@ -259,14 +268,16 @@ def image_key(node: Tag) -> tuple[str, str]:
     return str(node.get('src', '')).strip(), str(node.get('alt', '')).strip()
 
 
-def signature_evidence(node: Tag, item: Attachment) -> bool:
+def signature_evidence(node: Tag, item: Attachment, *,
+                       reviewed_hashes: set[str] | None = None,
+                       reviewed_labels: set[str] | None = None) -> bool:
     """Require positive context. A filename or an arbitrary CID is insufficient."""
     if item.get('disposition') == 'attachment':
         return False
     src, alt = image_key(node)
-    if item['sha256'].casefold() in {s.casefold() for s in config.SIGNATURE_IMAGE_SHA256}:
+    if item['sha256'].casefold() in {s.casefold() for s in (config.SIGNATURE_IMAGE_SHA256 if reviewed_hashes is None else reviewed_hashes)}:
         return True
-    if alt and alt.casefold() in {s.strip().casefold() for s in config.SIGNATURE_IMAGE_ALT_TEXTS}:
+    if alt and alt.casefold() in {s.strip().casefold() for s in (config.SIGNATURE_IMAGE_ALT_TEXTS if reviewed_labels is None else reviewed_labels)}:
         return True
     if not src.lower().startswith('cid:') or node.find_parent('a') or not alt:
         return False
@@ -288,11 +299,12 @@ def signature_evidence(node: Tag, item: Attachment) -> bool:
             and (after is None or re.match(r'^(From:|On )', after.get_text(strip=True), re.I) is not None))
 
 
-def signature_resources(row: MessageRow) -> tuple[list[Attachment], dict[tuple[str, str], Attachment]]:
+def signature_resources(row: MessageRow, *, reviewed_hashes: set[str] | None = None,
+                        reviewed_labels: set[str] | None = None) -> tuple[list[Attachment], dict[tuple[str, str], Attachment]]:
     """Identify signature images through an exact reviewed alt label + MIME CID,
     or a reviewed payload hash. Never hide arbitrary image001.png attachments."""
     soup = BeautifulSoup(row.get('html_body') or '', 'html.parser')
-    hashes = {x.casefold() for x in config.SIGNATURE_IMAGE_SHA256}
+    hashes = {x.casefold() for x in (config.SIGNATURE_IMAGE_SHA256 if reviewed_hashes is None else reviewed_hashes)}
     items = []
     mapping = {}
     for item in row['attachments']:
@@ -306,7 +318,7 @@ def signature_resources(row: MessageRow) -> tuple[list[Attachment], dict[tuple[s
         for node in soup.find_all('img'):
             src, alt = image_key(node)
             source_matches = (bool(cid) and src.lower().startswith('cid:') and unquote(src[4:]).strip('<>').casefold() == cid) or (bool(src) and src in locations)
-            if source_matches and signature_evidence(node, item):
+            if source_matches and signature_evidence(node, item, reviewed_hashes=reviewed_hashes, reviewed_labels=reviewed_labels):
                 nodes.append(node)
         if nodes or (item.get('disposition') != 'attachment' and item['sha256'].casefold() in hashes):
             items.append(item)

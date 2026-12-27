@@ -15,8 +15,6 @@ The initial public software release is `v0.0.0`. Note to self: Archive schema ve
 - Provides SHA-256 integrity verification, detailed audit records and reproducible converter snapshots.
 - Verifies replacement archives before publication and preserves previous versions.
 
-The original EML remains the authoritative record. Quotation omissions affect reading copies only.
-
 ## Installation
 
 Requires Python 3.10 or later.
@@ -37,23 +35,24 @@ Activate the virtual environment:
 source .venv/bin/activate
 ```
 
-Install dependencies:
+Install the prepared application and its dependencies:
 
 ```sh
-python -m pip install -r requirements.txt
+python -m pip install .
 ```
 
-PDF generation requires XeLaTeX, available through TeX Live or MiKTeX, and the following fonts:
+For developers applying the font-resource integration patch to an existing
+checkout, run `python tools/prepare_font_resources.py` once before installation.
+This fetches the pinned Liberation 2.1.5 and DejaVu 2.37 releases, checks their
+SHA-256 hashes, and prepares the selected font files, upstream notices and
+inventory lock. Review and include these resources in the source distribution.
+Released wheels include these resources; ordinary users do not run the tool.
+The renderer never downloads or installs fonts into the operating system.
 
-- Liberation Serif
-- Liberation Sans
-- DejaVu Sans Mono
-
-Required LaTeX packages include `fontspec`, `xcolor`, `fancyhdr`, `lastpage`, `needspace`, `enumitem`, `graphicx`, `ulem`, `hyperref`, `longtable`, `array` and `geometry`.
-
-Confirm that `xelatex --version` works from your terminal.
-
-XeLaTeX is unnecessary when generating TeX sources without compiling PDFs.
+Select `RENDERER = "typst"` for the native integration candidate. Leave
+`TYPST_FONT_DIR = None` to use packaged resources. The legacy XeLaTeX renderer
+remains the default during qualification and requires a separate TeX installation
+when selected. Native Typst generation requires no TeX installation.
 
 ## Usage
 

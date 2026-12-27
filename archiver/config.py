@@ -22,7 +22,9 @@ REBUILD_UNCHANGED = False  # Force regeneration; also authorizes changes for com
 AUTHORIZE_CONFIG_REBUILD = False  # Allow a rebuild when output settings change or are unknown.
 
 # Rendering ------------------------------------------------------------------
-MODE = "both"  # both: complete + reading PDFs; individual: reading PDFs; full: complete only.
+MODE = "both"  # Typst uses both-mode preservation and publishes only the master. Other modes are legacy.
+RENDERER = "xelatex"  # Explicit opt-in to typst during integration qualification.
+TYPST_FONT_DIR: str | None = None  # None uses packaged fonts; optional reviewed font-directory override.
 COMPILE_PDFS = True  # False keeps editable TeX; no rendered PDF validation.
 CREATE_MASTER_PDF = True  # Effective only with compiled reading copies.
 SHOW_PROGRESS = True
@@ -41,13 +43,15 @@ PRESERVE_SEGMENTS: set[str] = set()
 MANUAL_OMIT_SEGMENTS: set[str] = set()  # Cannot override blocking safeguards.
 MANUAL_OMIT_AUTHORIZATIONS: dict[str, dict[str, str]] = {}  # Optional reviewer/date/reason per ID.
 NUMERIC_DATE_ORDER: str | None = None  # MDY/DMY only when localized dates are known.
+HISTORICAL_EQUIVALENCE_POLICY = "legacy"  # Opt in to outlook-v1 after collection review.
+HISTORICAL_TIMEZONE: str | None = None  # Explicit IANA zone for naive historical dates only.
 
 # Advanced naming policy -----------------------------------------------------
 # Existing sequence IDs come from the previous manifest, regardless of names.
 SEQUENCE_PATTERN = r"(?:^|_)(\d+)$"  # First capture group is the initial sequence.
 SEQUENCE_WIDTH = 2  # 2–8; choose 3 or 4 for a new growing collection.
 FILENAME_TEMPLATE = "{date}_Seq-{sequence}_Sub-{subject}_From-{sender}"
-MASTER_FILENAME_TEMPLATE = "Updated-{date}_Sub-{subject}_FullCorrespondence.pdf"
+MASTER_FILENAME_TEMPLATE = "Updated-{date}_Sub-{subject}_FullCorrespondence.pdf"  # Legacy XeLaTeX only.
 MASTER_SUBJECT_OVERRIDE: str | None = None
 SUBJECT_SLUG_MAX = 80  # Maximum characters in the subject component.
 SENDER_SLUG_MAX = 48  # Maximum characters in the sender component.
@@ -69,7 +73,8 @@ MAX_HISTORY = 256  # Maximum historical segments / ancestor traversal.
 # Compatibility contracts: do not edit ---------------------------------------
 CONVERTER_VERSION = "0.0.0"
 ARCHIVE_VERSION = "8.0"
-LAYOUT_VERSION = 2
+LAYOUT_VERSION = 2  # Legacy XeLaTeX layout.
+TYPST_LAYOUT_VERSION = 3  # Versioned native rendering contracts.
 RAW_DIR = "00 – Raw EML Files"
 INDIVIDUAL_DIR = "01 - Individual Emails"
 SUPPORT_DIR = "02 - Archive Support"
@@ -82,6 +87,9 @@ _SETTING_NAMES = frozenset({
     'ARCHIVE_VERSION',
     'BASE_DIR',
     'COMPILE_PDFS',
+    'RENDERER',
+    'TYPST_FONT_DIR',
+    'TYPST_LAYOUT_VERSION',
     'CONVERTER_VERSION',
     'COMPILE_TIMEOUT_SECONDS',
     'CREATE_MASTER_PDF',
@@ -99,6 +107,8 @@ _SETTING_NAMES = frozenset({
     'MAX_SOURCE_BYTES',
     'MODE',
     'NUMERIC_DATE_ORDER',
+    'HISTORICAL_EQUIVALENCE_POLICY',
+    'HISTORICAL_TIMEZONE',
     'OMIT_VERIFIED_QUOTES',
     'OUTPUT_DIR',
     'PRESERVE_MESSAGE_IDS',
@@ -158,6 +168,16 @@ def _load_private_settings(path: Path) -> dict[str, object]:
             result[key] = value
         elif key == 'SIGNATURE_IMAGE_MODE' and isinstance(value, str) and value in {'hide', 'list', 'render'}:
             result[key] = value
+        elif key == 'RENDERER' and value in ('xelatex', 'typst'):
+            result[key] = value
+        elif key == 'TYPST_FONT_DIR' and (value is None or isinstance(value, str)):
+            result[key] = value
+        elif key == 'MASTER_SUBJECT_OVERRIDE' and (value is None or isinstance(value, str) and value.strip()):
+            result[key] = value
+        elif key == 'HISTORICAL_EQUIVALENCE_POLICY' and value in ('legacy', 'outlook-v1'):
+            result[key] = value
+        elif key == 'HISTORICAL_TIMEZONE' and (value is None or isinstance(value, str)):
+            result[key] = value
         elif key == 'MANUAL_OMIT_AUTHORIZATIONS' and isinstance(value, dict):
             if not all(isinstance(record, dict) and set(record) == {'reviewer', 'review_date', 'reason'}
                        and all(isinstance(v, str) and v.strip() for v in record.values()) for record in value.values()):
@@ -192,6 +212,20 @@ def validate(mode: str) -> None:
     A master requested with TeX-only or full mode remains deliberately disabled,
     as in the original converter. Naming collisions are checked with real sources.
     """
+    if RENDERER not in ("xelatex", "typst"):
+        raise ValueError("RENDERER must be xelatex or typst.")
+    if HISTORICAL_EQUIVALENCE_POLICY not in ("legacy", "outlook-v1"):
+        raise ValueError("HISTORICAL_EQUIVALENCE_POLICY must be legacy or outlook-v1.")
+    if HISTORICAL_TIMEZONE is not None:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+        if HISTORICAL_EQUIVALENCE_POLICY != "outlook-v1":
+            raise ValueError("HISTORICAL_TIMEZONE requires outlook-v1 policy.")
+        if not isinstance(HISTORICAL_TIMEZONE, str) or not HISTORICAL_TIMEZONE.strip():
+            raise ValueError("HISTORICAL_TIMEZONE must be an IANA zone name or None.")
+        try:
+            ZoneInfo(HISTORICAL_TIMEZONE)
+        except (ValueError, ZoneInfoNotFoundError) as exc:
+            raise ValueError("Invalid HISTORICAL_TIMEZONE.") from exc
     if SIGNATURE_IMAGE_MODE not in {"hide", "list", "render"}:
         raise ValueError("SIGNATURE_IMAGE_MODE must be hide, list, or render.")
     if NUMERIC_DATE_ORDER not in {None, "MDY", "DMY"}:

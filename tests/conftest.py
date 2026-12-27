@@ -8,6 +8,11 @@ from archiver import config
 def synthetic_configuration(monkeypatch):
     monkeypatch.setattr(config, 'SHOW_PROGRESS', False)
     monkeypatch.setattr(config, 'SENDER_ALIASES', {})
+    monkeypatch.setattr(config, 'RENDERER', 'xelatex')
+    monkeypatch.setattr(config, 'TYPST_FONT_DIR', None)
+    monkeypatch.setattr(config, 'HISTORICAL_EQUIVALENCE_POLICY', 'legacy')
+    monkeypatch.setattr(config, 'HISTORICAL_TIMEZONE', None)
+    monkeypatch.setattr(config, 'AUTHORIZE_CONFIG_REBUILD', False)
     monkeypatch.setattr(config, 'SIGNATURE_IMAGE_MODE', 'list')
     monkeypatch.setattr(config, 'ACRONYMS', {'RFI', 'HR', 'FAQ', 'PDF', 'MOU', 'MOA'})
     for name in ('SIGNATURE_IMAGE_ALT_TEXTS', 'SIGNATURE_IMAGE_SHA256',

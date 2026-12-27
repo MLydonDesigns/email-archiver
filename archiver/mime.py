@@ -56,7 +56,7 @@ def part_defects(part: EmailMessage) -> list[str]:
 def archive_record(
     msg: EmailMessage, root: Path, source_info: SourceInfo, record_id: str,
     source_bytes: bytes, basis: str, stamp: str, records: list[MimeRecord],
-    compile_pdf: bool, mime_path: str = "1",
+    compile_pdf: bool, mime_path: str = "1", *, write_sources: bool = True,
 ) -> MimeRecord:
     """Preserve one message and its MIME tree before any reading-copy omissions."""
     folder = root / record_id
@@ -90,7 +90,7 @@ def archive_record(
                 cid = f'{source_info["id"]}-M{len(records)+1:03d}'
                 entry['embedded_records'].append(cid)
                 archive_record(child, root, source_info, cid, child.as_bytes(policy=policy.SMTP),
-                               'reserialized embedded message (not original byte slice)', stamp, records, compile_pdf,f'{path}.{i}')
+                               'reserialized embedded message (not original byte slice)', stamp, records, compile_pdf,f'{path}.{i}', write_sources=write_sources)
         elif part.is_multipart():
             entry['representation'] = 'MIME container; retained in original EML'
             for i, child in enumerate(part.iter_parts(), 1):
@@ -126,9 +126,12 @@ def archive_record(
     preferred = next((v for v in views if v.content_type == 'text/html'), comparison_view)
     record['primary_body_mime_path'] = comparison_view.mime_path if comparison_view else None
     record['display_body_mime_path'] = preferred.mime_path if preferred else None
-    tex = _write_complete_tex(msg, folder, record, source_bytes, views, preferred)
-    if compile_pdf:
-        compile_archive(tex, record)
+    if write_sources:
+        tex = _write_complete_tex(msg, folder, record, source_bytes, views, preferred)
+        if compile_pdf:
+            compile_archive(tex, record)
+    elif compile_pdf:
+        raise ValueError("Cannot compile a record without writing its source")
     return record
 
 

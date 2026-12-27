@@ -160,7 +160,7 @@ class LoadedMessage(FilenameMetadata, _MessageHeaders):
     bytes: int
     original_path: str
     full_record_path: str | None
-    full_tex_path: str
+    full_tex_path: str | None
     records: list[MimeRecord]
     attachments: list[Attachment]
     msg: EmailMessage
@@ -200,7 +200,10 @@ class MessageRow(LoadedMessage, total=False):
     retained_html_path: str
     signature_images: list[dict]
     paired_pdf_path: str
-    individual_tex_path: str
+    individual_tex_path: str | None
+    individual_source_path: str | None
+    full_source_path: str | None
+    typst_application_verified: int
     individual_pdf_path: str | None
     individual_typesetting_warnings: list[str]
     individual_pages: int

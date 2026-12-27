@@ -162,7 +162,7 @@ def write_csv_index(root: Path, rows: list[MessageRow]) -> None:
     """Export source identities, archive-relative paths and physical page ranges."""
     columns = ['sequence', 'master_pdf_path', 'filename', 'source_relative_path', 'slug', 'filename_date', 'filename_time', 'subject_slug', 'sender_slug', 'sender_slug_basis', 'sender_address', 'applied_sender_alias', 'paired_pdf_path', 'date_original', 'date_utc', 'from', 'to', 'subject', 'message_id', 'reply_sequences',
                'sha256', 'original_path', 'full_record_path', 'full_tex_path', 'individual_pdf_path', 'individual_tex_path',
-               'individual_pages', 'volume_start_page', 'volume_end_page', 'omitted_quote', 'matched_sequence', 'warnings']
+               'individual_source_path', 'full_source_path', 'individual_pages', 'volume_start_page', 'volume_end_page', 'omitted_quote', 'matched_sequence', 'warnings']
     with (root / config.SUPPORT_DIR / 'Correspondence_Index.csv').open('w', encoding='utf-8-sig', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=columns)
         writer.writeheader()

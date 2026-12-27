@@ -10,7 +10,7 @@ from pypdf import PdfReader
 from tqdm.auto import tqdm
 import shutil
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from uuid import uuid4
 
 from . import config
@@ -39,11 +39,13 @@ def build_archive(
     omit_verified_quotes: bool | None = None,
     rebuild_unchanged: bool | None = None,
     authorize_config_rebuild: bool | None = None,
+    renderer: str | None = None,
 ) -> Path:
     """Build or update a collection, verifying staging before publication.
 
     Omitted options use the current configuration. Change settings before a build.
-    Complete original bytes, MIME payloads and TeX are saved in all modes.
+    Complete original bytes and MIME payloads are saved in all modes.
+    Source artifacts depend on the selected renderer.
     On failure the staging directory may remain for diagnosis; a previously
     published archive remains available unless rollback itself fails.
     """
@@ -55,6 +57,7 @@ def build_archive(
         omit_verified_quotes=config.OMIT_VERIFIED_QUOTES if omit_verified_quotes is None else omit_verified_quotes,
         rebuild_unchanged=config.REBUILD_UNCHANGED if rebuild_unchanged is None else rebuild_unchanged,
         authorize_config_rebuild=config.AUTHORIZE_CONFIG_REBUILD if authorize_config_rebuild is None else authorize_config_rebuild,
+        renderer=config.RENDERER if renderer is None else renderer,
     )
     input_dir, final_root = _validate_destination(
         config.INPUT_DIR if input_dir is None else input_dir, output_dir, options.mode,
@@ -62,6 +65,21 @@ def build_archive(
     for name in ('compile_pdfs', 'create_master_pdf', 'omit_verified_quotes', 'rebuild_unchanged', 'authorize_config_rebuild'):
         if type(getattr(options, name)) is not bool:
             raise ValueError(f'{name} must be a boolean')
+    if options.renderer not in ('xelatex', 'typst'):
+        raise ValueError('renderer must be xelatex or typst')
+    if options.renderer == 'typst' and (options.mode != 'both' or not options.compile_pdfs or not options.make_master):
+        raise ValueError('Typst integration requires both mode, compiled PDFs and a native master')
+    font_lock = None
+    if options.renderer == 'typst':
+        from .typst_rendering.fonts import load_font_lock
+        from .typst_rendering.compiler import template_fingerprint
+        from .typst_rendering.pipeline import TEMPLATES
+        font_lock = load_font_lock(config.TYPST_FONT_DIR)
+        # Font provenance cannot point into source or output trees that are rotated.
+        if font_lock.directory == input_dir or font_lock.directory.is_relative_to(input_dir):
+            raise ValueError('Keep the reviewed font set outside INPUT_DIR')
+        options = replace(options, font_fingerprint=font_lock.fingerprint,
+                          template_fingerprint=template_fingerprint(TEMPLATES))
     previous = previous_archive(final_root)
     fingerprints: dict[Path, str] = {}
     sources = collect_sources(input_dir, previous, fingerprints=fingerprints)
@@ -84,25 +102,47 @@ def build_archive(
             tqdm.write('Authorized configuration changes: ' + ', '.join(changes))
     # A verified legacy layout needs one staged rebuild even if the message
     # set is unchanged. Subsequent unchanged runs return without rotating it.
-    if previous and previous.layout == config.LAYOUT_VERSION and len(sources) == old_count and not options.rebuild_unchanged and not (changes and options.authorize_config_rebuild):
+    if previous and previous.layout == options.layout and len(sources) == old_count and not options.rebuild_unchanged and not (changes and options.authorize_config_rebuild):
         _recheck_sources(input_dir, fingerprints)
         tqdm.write(f'No new emails. Verified {old_count} messages and left {final_root} unchanged.')
         return final_root
-    if options.compile_pdfs and not shutil.which('xelatex'):
+    if options.renderer == 'xelatex' and options.compile_pdfs and not shutil.which('xelatex'):
         raise RuntimeError('Install XeLaTeX or set COMPILE_PDFS=False.')
     _check_filenames(sources)
     stamp = utc_now()
     root = _create_staging(input_dir)
-    manifest = _new_manifest(stamp, options, sources, previous)
+    # Seal a verified, TeX-source-only preservation stage before native rendering.
+    # No TeX executable is invoked on this pathway.
+    preservation = replace(options, renderer='xelatex', compile_pdfs=False, create_master_pdf=False) if options.renderer == 'typst' else options
+    manifest = _new_manifest(stamp, preservation, sources, previous)
     results = BuildResults()
     try:
-        _snapshot_converter(root / config.SUPPORT_DIR / 'Verification', input_dir, options)
-        _preserve_sources(root, input_dir, sources, stamp, options.compile_complete, results.rows)
+        _snapshot_converter(root / config.SUPPORT_DIR / 'Verification', input_dir, preservation)
+        _preserve_sources(root, input_dir, sources, stamp, preservation.compile_complete, results.rows)
         manifest['warnings'].extend(check_order(results.rows))
-        _render_messages(root, results, options)
+        _render_messages(root, results, preservation)
         _assemble_and_audit(root, results, manifest, stamp)
         _write_diagnostics(root, manifest, results, sources, previous, stamp)
         verify_archive(root)
+        if options.renderer == 'typst':
+            from .typst_rendering.publication import install_candidate
+            assert font_lock is not None and options.template_fingerprint is not None
+            install_candidate(root, results.rows, manifest, font_lock, stamp,
+                              expected_template_fingerprint=options.template_fingerprint)
+            manifest['settings'].update(renderer='typst', compile_pdfs=True, create_master_pdf=True,
+                                        master_filename_template='{date}_{subject}_FullCorrespondence.pdf',
+                                        master_filename_date_basis='Latest valid source Date header in UTC; UnknownDate if absent')
+            manifest['layout_version'] = options.layout
+            manifest['settings']['typst_font_fingerprint'] = options.font_fingerprint
+            manifest['settings']['typst_template_fingerprint'] = options.template_fingerprint
+            effective = _effective_options(options)
+            # Store configuration in the manifest rather than a support tree.
+            # Machine-specific paths are not required for future verification.
+            for key in ('BASE_DIR', 'INPUT_DIR', 'OUTPUT_DIR', 'TYPST_FONT_DIR', 'VERIFY_EXISTING'):
+                effective.pop(key, None)
+            manifest['effective_config'] = effective
+            _write_diagnostics(root, manifest, results, sources, previous, stamp)
+            verify_archive(root)
         _recheck_sources(input_dir, fingerprints)
         publish_archive(root, final_root, previous)
     except (Exception, KeyboardInterrupt) as exc:
@@ -144,6 +184,13 @@ class BuildOptions:
     omit_verified_quotes: bool
     rebuild_unchanged: bool
     authorize_config_rebuild: bool = False
+    renderer: str = 'xelatex'
+    font_fingerprint: str | None = None
+    template_fingerprint: str | None = None
+
+    @property
+    def layout(self) -> int:
+        return config.TYPST_LAYOUT_VERSION if self.renderer == 'typst' else config.LAYOUT_VERSION
 
     @property
     def compile_complete(self) -> bool:
@@ -213,11 +260,12 @@ def _new_manifest(stamp: str, options: BuildOptions, sources: list[ArchiveSource
     # naming, rendering and omission choices even after defaults change.
     manifest = {
         'schema_version': config.ARCHIVE_VERSION,
-        'layout_version': config.LAYOUT_VERSION,
+        'layout_version': options.layout,
         'created_utc': stamp,
         'status': 'incomplete',
         'settings': {
             'mode': options.mode,
+            'renderer': options.renderer,
             'compile_pdfs': options.compile_pdfs,
             'create_master_pdf': options.make_master,
             'filename_pattern': config.FILENAME_TEMPLATE,
@@ -241,6 +289,8 @@ def _new_manifest(stamp: str, options: BuildOptions, sources: list[ArchiveSource
             'recursive': config.RECURSIVE,
             'omit_verified_quotes': options.omit_verified_quotes,
             'numeric_date_order': config.NUMERIC_DATE_ORDER,
+            'historical_equivalence_policy': config.HISTORICAL_EQUIVALENCE_POLICY,
+            'historical_timezone': config.HISTORICAL_TIMEZONE,
         },
         'messages': [],
         'warnings': [],
@@ -249,7 +299,7 @@ def _new_manifest(stamp: str, options: BuildOptions, sources: list[ArchiveSource
         manifest['update'] = {'previous_archive': previous.backup.name,
                               'previous_manifest_sha256': previous.digest,
                               'added_sequences': [s.sequence for s in sources[old_count:]]}
-        if previous.layout != config.LAYOUT_VERSION:
+        if previous.layout != options.layout:
             tqdm.write('Updating the archive folder layout. The previous version will be preserved.')
         tqdm.write(f'Rebuilding {old_count} archived messages with {len(sources)-old_count} new emails.')
     return manifest
@@ -260,7 +310,7 @@ def _new_manifest(stamp: str, options: BuildOptions, sources: list[ArchiveSource
 # interpretation are semantic; filesystem locations and progress are not.
 _NONSEMANTIC_SETTINGS = {'BASE_DIR', 'INPUT_DIR', 'OUTPUT_DIR', 'VERIFY_EXISTING', 'RECURSIVE', 'AUTHORIZE_CONFIG_REBUILD',
                          'SHOW_PROGRESS', 'REBUILD_UNCHANGED', 'COMPILE_TIMEOUT_SECONDS',
-                         'CONVERTER_VERSION'}
+                         'CONVERTER_VERSION', 'TYPST_FONT_DIR', 'TYPST_LAYOUT_VERSION'}
 
 
 def _effective_options(options: BuildOptions) -> dict:
@@ -268,7 +318,15 @@ def _effective_options(options: BuildOptions) -> dict:
     effective.update(MODE=options.mode, COMPILE_PDFS=options.compile_pdfs,
                      CREATE_MASTER_PDF=options.make_master,
                      OMIT_VERIFIED_QUOTES=options.omit_verified_quotes,
-                     REBUILD_UNCHANGED=options.rebuild_unchanged, VERIFY_EXISTING=None)
+                     REBUILD_UNCHANGED=options.rebuild_unchanged,
+                     AUTHORIZE_CONFIG_REBUILD=options.authorize_config_rebuild, VERIFY_EXISTING=None)
+    from .typst_rendering.lineage import MASTER_CONTRACT_VERSION
+    effective.update(RENDERER=options.renderer, LAYOUT_VERSION=options.layout,
+                     TYPST_RENDER_CONTRACT=MASTER_CONTRACT_VERSION if options.renderer == 'typst' else None,
+                     TYPST_FONT_FINGERPRINT=options.font_fingerprint if options.renderer == 'typst' else None,
+                     TYPST_TEMPLATE_FINGERPRINT=options.template_fingerprint if options.renderer == 'typst' else None)
+    if options.renderer == 'typst':
+        effective['MASTER_FILENAME_TEMPLATE'] = '{date}_{subject}_FullCorrespondence.pdf'
     return effective
 
 
@@ -290,6 +348,8 @@ def _configuration_changes(previous: ArchiveVersion, options: BuildOptions, sour
         # Older snapshots predate optional reviewer metadata. Empty metadata
         # has no semantic effect when no override is configured.
         if name == 'MANUAL_OMIT_AUTHORIZATIONS' and name not in prior and not value:
+            continue
+        if name not in prior and ((name == 'RENDERER' and value == 'xelatex') or (name in {'TYPST_FONT_FINGERPRINT', 'TYPST_TEMPLATE_FINGERPRINT', 'TYPST_RENDER_CONTRACT'} and value is None)):
             continue
         old_value = prior.get(name)
         recorded = name in prior
@@ -332,10 +392,20 @@ def _snapshot_converter(verification: Path, input_dir: Path, options: BuildOptio
     destination.mkdir()
     for source in sorted(package.glob('*.py')):
         shutil.copyfile(source, destination / source.name)
+    renderer = package / 'typst_rendering'
+    if renderer.is_dir():
+        renderer_snapshot = destination / renderer.name
+        renderer_snapshot.mkdir()
+        for source in sorted(renderer.glob('*.py')):
+            shutil.copyfile(source, renderer_snapshot / source.name)
+        templates = renderer_snapshot / 'templates'
+        templates.mkdir()
+        for source in sorted((renderer / 'templates').glob('*.typ')):
+            shutil.copyfile(source, templates / source.name)
     effective = _effective_options(options)
     effective.update(INPUT_DIR=str(input_dir), OUTPUT_DIR=str(input_dir / 'outputs'))
     write_json(verification / 'effective_config.json', effective)
-    for name in ('LICENSE', 'requirements.txt'):
+    for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'requirements.txt', 'requirements-typst.txt'):
         source = package.parent / name
         if source.is_file():
             shutil.copyfile(source, verification / name)
@@ -344,7 +414,7 @@ def _snapshot_converter(verification: Path, input_dir: Path, options: BuildOptio
     # and timezone data still require separate reproduction checks.
     dependencies = {}
     for name in ('beautifulsoup4', 'soupsieve', 'tinycss2', 'pypdf', 'PyMuPDF',
-                 'Pillow', 'python-dateutil', 'tqdm', 'tzdata'):
+                 'Pillow', 'python-dateutil', 'tqdm', 'tzdata', 'typst'):
         try:
             dependencies[name] = version(name)
         except PackageNotFoundError:
@@ -455,7 +525,14 @@ def _write_diagnostics(root: Path, manifest: dict, results: BuildResults,
     ]
     manifest['omission_count'] = len(omissions)
     manifest['pdf_validated_omissions'] = sum(d.get('rendered_omission_validated', False) for d in omissions)
-    write_json(verification / 'omitted_content.json', {'version': config.ARCHIVE_VERSION, 'omissions': omissions})
+    from .typst_rendering.lineage import MASTER_CONTRACT_VERSION
+    if manifest.get('renderer_artifacts', {}).get('contract_version') == MASTER_CONTRACT_VERSION:
+        manifest['files'] = file_manifest(root)
+        write_json(root / 'manifest.json', manifest)
+        return
+    native = manifest['settings'].get('renderer') == 'typst'
+    if not native:
+        write_json(verification / 'omitted_content.json', {'version': config.ARCHIVE_VERSION, 'omissions': omissions})
     notes = [f'Run created (UTC): {stamp}',f'Status: {manifest["status"]}',f'Input files: {len(sources)}',f'Completed source records: {len(rows)}',f'Recorded quote omissions: {len(omissions)}']
     if previous:
         notes += ['Previous archive: ' + previous.backup.name, 'Previous manifest SHA-256: ' + previous.digest,
@@ -464,8 +541,14 @@ def _write_diagnostics(root: Path, manifest: dict, results: BuildResults,
         notes.append('Master subject: MultipleSubjects (distinct normalized subject slugs).')
     if manifest.get('master_pdf_path'):
         notes.append('Master PDF: ' + manifest['master_pdf_path'])
-    for d in all_decisions:
-        notes.append(f"Email {d['source_sequence']} | {d['segment_id']} | {d.get('category',d['action'])} | {d['reason']}")
+    if manifest.get('renderer_artifacts'):
+        notes.append('Typst verified omission applications: ' + str(manifest['renderer_artifacts']['omission_applications_verified']))
+        notes.append('Legacy PDF audit outcomes are separate from native application verification.')
+    if native:
+        notes.append("Historical decision details are retained in manifest.json.")
+    else:
+        for d in all_decisions:
+            notes.append(f"Email {d['source_sequence']} | {d['segment_id']} | {d.get('category',d['action'])} | {d['reason']}")
     notes += ['Collection warning: ' + w for w in manifest['warnings']]
     for r in rows:
         notes += [f'Email {r["sequence"]}: {w}' for w in r['warnings'] + r.get('individual_typesetting_warnings', [])]
