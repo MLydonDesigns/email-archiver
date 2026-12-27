@@ -26,7 +26,7 @@ jobs:
         run: >-
           python -c "import os, subprocess, sys, tempfile; from pathlib import Path; import archiver;
           assert not Path(archiver.__file__).resolve().is_relative_to(Path(os.environ['GITHUB_WORKSPACE']).resolve());
-          p = Path(tempfile.mkdtemp());
+          p = Path(tempfile.mkdtemp()).resolve();
           (p / 'one.eml').write_bytes(b'From: Alice <alice@example.test>\nTo: Bob <bob@example.test>\nDate: Wed, 1 Jan 2025 12:00:00 +0000\nSubject: Synthetic test\nMessage-ID: <one@example.test>\n\nSynthetic body.\n');
           subprocess.run([sys.executable, '-m', 'email_archiver', str(p)], check=True);
           subprocess.run([sys.executable, '-m', 'email_archiver', '--verify', str(p / 'outputs')], check=True)"
