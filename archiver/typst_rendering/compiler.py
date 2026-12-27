@@ -64,9 +64,17 @@ class TypstCompiler:
         try:
             installed = version('typst')
         except PackageNotFoundError as exc:
-            raise TypstCompilationError('Install the qualified typst binding') from exc
+            raise TypstCompilationError(
+                f'The qualified typst binding is missing from the Python interpreter running this archive: {sys.executable}. '
+                'Run the archiver with the Python environment where you installed it, or install the project '
+                f'into this interpreter with "{sys.executable}" -m pip install <path-to-email-archiver-project>.'
+            ) from exc
         if installed != QUALIFIED_BINDING:
-            raise TypstCompilationError(f'Expected typst {QUALIFIED_BINDING}; found {installed}')
+            raise TypstCompilationError(
+                f'Expected typst {QUALIFIED_BINDING}; found {installed} in {sys.executable}. '
+                'Run the archiver with the Python environment where you installed it, or reinstall the project '
+                f'into this interpreter with "{sys.executable}" -m pip install <path-to-email-archiver-project>.'
+            )
         fonts = []
         for index, directory in enumerate(self.font_dirs):
             for path in sorted(directory.rglob('*')):

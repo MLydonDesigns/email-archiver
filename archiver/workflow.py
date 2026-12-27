@@ -18,7 +18,7 @@ from .models import MessageRow
 from .storage import (ArchiveSource, ArchiveVersion, check_source_file, collect_sources,
                       create_archive_folders, file_manifest, previous_archive,
                       publish_archive, source_paths, verify_archive, write_json)
-from .typst_rendering.compiler import template_fingerprint
+from .typst_rendering.compiler import TypstCompiler, template_fingerprint
 from .typst_rendering.fonts import FontLock, load_font_lock
 from .typst_rendering.lineage import MASTER_CONTRACT_VERSION
 from .typst_rendering.pipeline import TEMPLATES
@@ -76,6 +76,9 @@ def build_archive(
         tqdm.write(f'No new emails. Verified {len(previous.messages)} messages and left {final_root} unchanged.')
         return final_root
     _check_filenames(sources)
+    # Detect an installation in the wrong interpreter before copying private
+    # mail or creating an incomplete staging directory.
+    TypstCompiler(timeout=config.COMPILE_TIMEOUT_SECONDS, font_dirs=(font_lock.directory,)).environment()
     stamp = utc_now()
     manifest = _new_manifest(stamp, options, effective, sources, previous)
     root = _create_staging(input_path)

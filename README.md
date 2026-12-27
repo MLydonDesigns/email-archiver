@@ -15,6 +15,15 @@ python -m pip check
 
 On Linux or macOS, activate with `source .venv/bin/activate`. This is a release candidate (0.1.0rc1); the full operating-system and Python-version matrix must pass before claiming cross-platform qualification.
 
+Run the application with the same Python environment used for installation. In PowerShell, these commands explicitly select the project environment even if an editor has selected a different interpreter:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\python.exe email_archiver.py
+```
+
+An activated prompt does not change an explicitly named executable: `C:\Python314\python.exe email_archiver.py` uses that system Python, not `.venv`. In an editor, select `.venv\Scripts\python.exe` as the Python interpreter before using its Run button. The archiver reports the active interpreter if its qualified Typst binding is missing or has the wrong version.
+
 ## Build and verify
 
 From a source checkout, put exported `.eml` messages in `emails/` or supply their directory explicitly. Keep input files unchanged after archiving. Choose a new input folder for a collection that has an older archive contract.
@@ -55,6 +64,16 @@ email-archiver "C:\path\to\emails" --authorize-config-rebuild
 ## Collection settings
 
 `archiver/config.py` documents the available settings and defaults. For a source checkout, optional `local_config.json` beside `email_archiver.py` is loaded at startup. Use `local_config.example.json` as a template for private sender aliases, acronyms, signature-image decisions, preservation overrides and historical settings. Do not commit private configuration. The library supports changing settings before calling `build_archive`; settings are process-global, so do not change them during a build or run concurrent builds with different settings in one process. Pass an explicit input directory when using an installed package outside the checkout.
+
+Installed users can select reviewed historical settings explicitly, without editing installed package files. For example, only when the collection justifies this timezone:
+
+```powershell
+email-archiver "C:\path\to\emails" --historical-policy outlook-v1 --historical-timezone America/New_York
+```
+
+These options override settings loaded at startup for the build. Repeat them on updates; changing interpretation settings for an existing archive requires rebuild authorization. Without an explicitly justified timezone, leave the timezone unset (use `--no-historical-timezone` to clear one loaded at startup): naive dates that cannot be corroborated are retained for review. Verification uses the settings recorded in the archive, not these options. The installed package searches for `local_config.json` beside its installed entry-point module, not in the input folder or current directory.
+
+The equivalent Python invocation sets `config.HISTORICAL_EQUIVALENCE_POLICY` and `config.HISTORICAL_TIMEZONE` before calling `build_archive`. Importing the workflow first does not freeze these settings.
 
 - `HISTORICAL_EQUIVALENCE_POLICY`: `legacy` (conservative default) or `outlook-v1` for reviewed Outlook formatting equivalence. These are historical interpretation policies, independent of the rendering system.
 - `HISTORICAL_TIMEZONE`: optional IANA zone for interpreting naive historical dates under `outlook-v1`; use only when the source collection justifies it.

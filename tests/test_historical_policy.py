@@ -88,3 +88,30 @@ def test_policy_change_requires_existing_rebuild_authority(tmp_path, monkeypatch
     assert {r['sha256']:r['sequence'] for r in rebuilt['messages']} == {
         r['sha256']:r['sequence'] for r in json.loads(original)['messages']}
     assert (tmp_path / 'outputs-0001' / 'manifest.json').read_bytes() == original
+
+
+def test_naive_history_requires_explicit_reviewed_timezone(tmp_path, monkeypatch):
+    from .helpers import message
+    from archiver.storage import verify_archive
+
+    message(tmp_path / 'one.eml')
+    message(tmp_path / 'two.eml', day=2, identifier='second', reply='first',
+            body='Reply.\n\nOn Wed, Jan 1, 2025 at 7:00 AM Alice Example <alice@example.test> wrote:\n> Original statement.')
+    monkeypatch.setattr(config, 'HISTORICAL_EQUIVALENCE_POLICY', 'outlook-v1')
+    monkeypatch.setattr(config, 'HISTORICAL_TIMEZONE', None)
+    root = build_archive(tmp_path)
+    first = manifest(root)
+    assert first['omission_count'] == 0
+    assert first['uncertain_count'] == 1
+
+    monkeypatch.setattr(config, 'HISTORICAL_TIMEZONE', 'America/New_York')
+    with pytest.raises(ValueError, match='HISTORICAL_TIMEZONE'):
+        build_archive(tmp_path)
+    build_archive(tmp_path, authorize_config_rebuild=True)
+    qualified = manifest(root)
+    assert qualified['omission_count'] == 1
+    assert qualified['uncertain_count'] == 0
+    assert qualified['settings']['historical_timezone'] == 'America/New_York'
+    monkeypatch.setattr(config, 'HISTORICAL_EQUIVALENCE_POLICY', 'legacy')
+    monkeypatch.setattr(config, 'HISTORICAL_TIMEZONE', None)
+    assert verify_archive(root)
